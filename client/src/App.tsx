@@ -28,7 +28,13 @@ const CATEGORIES = [
   "Other",
 ] as const;
 
-type SortKey = "az" | "recent" | "least-eaten" | "most-eaten";
+type SortKey =
+  | "az"
+  | "za"
+  | "recent"
+  | "oldest"
+  | "least-eaten"
+  | "most-eaten";
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "Not logged yet";
@@ -185,8 +191,17 @@ export function App() {
     });
     list = [...list];
     if (sort === "az") list.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort === "za") list.sort((a, b) => b.title.localeCompare(a.title));
     if (sort === "recent")
       list.sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
+    if (sort === "oldest")
+      list.sort((a, b) => {
+        // Recipes with no saved date sort last, after the genuinely oldest.
+        if (!a.savedAt && !b.savedAt) return 0;
+        if (!a.savedAt) return 1;
+        if (!b.savedAt) return -1;
+        return a.savedAt.localeCompare(b.savedAt);
+      });
     if (sort === "least-eaten")
       list.sort((a, b) => (a.lastAte ?? "").localeCompare(b.lastAte ?? ""));
     if (sort === "most-eaten")
@@ -630,7 +645,9 @@ export function App() {
                     className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
                   >
                     <option value="az">A–Z</option>
+                    <option value="za">Z–A</option>
                     <option value="recent">Recently saved</option>
+                    <option value="oldest">Oldest added</option>
                     <option value="least-eaten">Least recently eaten</option>
                     <option value="most-eaten">Most recently eaten</option>
                   </select>
