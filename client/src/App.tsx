@@ -1,0 +1,1062 @@
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+import { api, type ApiResponse } from "./api";
+import { thumbFor } from "./images";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type Cookbook = ApiResponse<typeof api, "getCookbook">;
+type Recipe = Cookbook["recipes"][number];
+type ShoppingItem = Cookbook["shoppingItems"][number];
+
+const CATEGORIES = [
+  "All",
+  "Pasta & noodles",
+  "Pizza, bread & snacks",
+  "Chicken & mains",
+  "Beef & lamb",
+  "Fish & seafood",
+  "Salads & bowls",
+  "Snacks & sides",
+  "Desserts & baking",
+  "Baking & desserts",
+  "Soup",
+  "Soups & stews",
+  "Other",
+] as const;
+
+type SortKey = "az" | "recent" | "least-eaten" | "most-eaten";
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return "Not logged yet";
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function fmtShort(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+function todayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function money(pence: number): string {
+  return `£${(pence / 100).toFixed(2)}`;
+}
+
+function completenessLabel(r: Recipe): string {
+  if (r.completeness === "full") return "Full recipe";
+  if (r.completeness === "ingredients-only") return "Ingredients only";
+  return "Link only";
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const cookbook = useQuery({
+    queryKey: ["cookbook"],
+    queryFn: () => api.getCookbook({}),
+  });
+
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ["cookbook"] });
+
+  const toggleItem = useMutation({
+    mutationFn: async (v: { id: number; ticked: boolean }) =>
+      await api.toggleShoppingItem(v),
+    onSuccess: invalidate,
+  });
+  const addItem = useMutation({
+    mutationFn: async (v: { name: string; pricePence: number | null }) =>
+      await api.addShoppingItem(v),
+    onSuccess: invalidate,
+  });
+  const removeItem = useMutation({
+    mutationFn: async (id: number) => await api.removeShoppingItem({ id }),
+    onSuccess: invalidate,
+  });
+  const setPrice = useMutation({
+    mutationFn: async (v: { id: number; pricePence: number | null }) =>
+      await api.setItemPrice(v),
+    onSuccess: invalidate,
+  });
+  const untickAll = useMutation({
+    mutationFn: async () => await api.untickAll({}),
+    onSuccess: invalidate,
+  });
+  const setLastAte = useMutation({
+    mutationFn: async (v: { recipeId: number; date: string | null }) =>
+      await api.setLastAte({ recipeId: v.recipeId, title: null, date: v.date }),
+    onSuccess: invalidate,
+  });
+  const addToWeek = useMutation({
+    mutationFn: async (v: { recipeId: number; day: string }) =>
+      await api.addToWeek({ recipeId: v.recipeId, day: v.day, date: null }),
+    onSuccess: invalidate,
+  });
+  const removeFromWeek = useMutation({
+    mutationFn: async (id: number) => await api.removeFromWeek({ id }),
+    onSuccess: invalidate,
+  });
+
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<string>("All");
+  const [platform, setPlatform] = useState<string>("All");
+  const [completeness, setCompleteness] = useState<string>("All");
+  const [sort, setSort] = useState<SortKey>("az");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [pick, setPick] = useState<Recipe | null>(null);
+  const [extraName, setExtraName] = useState("");
+  const [extraPrice, setExtraPrice] = useState("");
+  const [extraError, setExtraError] = useState("");
+  const [copied, setCopied] = useState("");
+
+  const data = cookbook.data;
+  const recipes = useMemo(() => data?.recipes ?? [], [data]);
+  const weekMeals = data?.weekMeals ?? [];
+  const items = data?.shoppingItems ?? [];
+
+  const weekTitles = useMemo(
+    () => new Set(weekMeals.map((m) => m.title.toLowerCase())),
+    [weekMeals],
+  );
+
+  const totals = useMemo(() => {
+    let total = 0;
+    let remaining = 0;
+    let priced = 0;
+    let fresh = 0;
+    let pantry = 0;
+    for (const i of items) {
+      if (i.pricePence != null) {
+        priced++;
+        total += i.pricePence;
+        if (!i.ticked) remaining += i.pricePence;
+        if (i.pantry) pantry += i.pricePence;
+        else fresh += i.pricePence;
+      }
+    }
+    return {
+      total,
+      remaining,
+      priced,
+      fresh,
+      pantry,
+      tickedCount: items.filter((i) => i.ticked).length,
+    };
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = recipes.filter((r) => {
+      if (category !== "All" && r.category !== category) return false;
+      if (platform !== "All" && r.platform !== platform) return false;
+      if (completeness !== "All" && r.completeness !== completeness)
+        return false;
+      if (!q) return true;
+      return (
+        r.title.toLowerCase().includes(q) ||
+        r.ingredients.some((ing) => ing.toLowerCase().includes(q))
+      );
+    });
+    list = [...list];
+    if (sort === "az") list.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort === "recent")
+      list.sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
+    if (sort === "least-eaten")
+      list.sort((a, b) => (a.lastAte ?? "").localeCompare(b.lastAte ?? ""));
+    if (sort === "most-eaten")
+      list.sort((a, b) => (b.lastAte ?? "").localeCompare(a.lastAte ?? ""));
+    return list;
+  }, [recipes, search, category, platform, completeness, sort]);
+
+  const selected = recipes.find((r) => r.id === selectedId) ?? null;
+
+  const pickTonight = () => {
+    const pool = recipes.filter(
+      (r) =>
+        r.completeness === "full" && !weekTitles.has(r.title.toLowerCase()),
+    );
+    if (pool.length === 0) return;
+    const idx = Math.floor(Math.random() * pool.length);
+    setPick(pool[idx] ?? null);
+  };
+
+  const submitExtra = () => {
+    const name = extraName.trim();
+    if (!name) {
+      setExtraError("Give the item a name first.");
+      return;
+    }
+    let pricePence: number | null = null;
+    const p = extraPrice.trim().replace(/^£/, "");
+    if (p) {
+      const val = Number.parseFloat(p);
+      if (Number.isNaN(val) || val < 0) {
+        setExtraError("Price needs to be an amount like 1.85, or left blank.");
+        return;
+      }
+      pricePence = Math.round(val * 100);
+    }
+    setExtraError("");
+    addItem.mutate(
+      { name, pricePence },
+      {
+        onSuccess: () => {
+          setExtraName("");
+          setExtraPrice("");
+        },
+      },
+    );
+  };
+
+  const copyShoppingList = async () => {
+    const lines = items.map(
+      (i) =>
+        `${i.ticked ? "✓" : "•"} ${i.name}${i.pricePence != null ? ` — ${money(i.pricePence)}` : ""}${i.forDish ? ` (${i.forDish})` : ""}`,
+    );
+    const ok = await copyText(
+      `Shopping list\n${lines.join("\n")}\nStill to buy: ${money(totals.remaining)}`,
+    );
+    setCopied(ok ? "list" : "");
+    if (ok) window.setTimeout(() => setCopied(""), 2000);
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <main className="mx-auto w-full max-w-5xl px-4 pb-16">
+        {cookbook.isPending && (
+          <p className="py-16 text-center text-[var(--dim)]">
+            Opening the cookbook…
+          </p>
+        )}
+        {cookbook.error && (
+          <div className="py-16 text-center">
+            <p className="text-[var(--dim)]">
+              The cookbook couldn't be loaded just now.
+            </p>
+            <button
+              type="button"
+              onClick={() => cookbook.refetch()}
+              className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {data && !data.seeded && (
+          <p className="py-16 text-center text-[var(--dim)]">
+            Your recipes are being added — check back in a moment.
+          </p>
+        )}
+
+        {data && data.seeded && (
+          <>
+            {/* This week's dinner cost — fixed headline figure */}
+            <section
+              aria-label="Cost of this week's dinners"
+              className="pt-5"
+            >
+              <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--accent-soft)] px-4 py-4 text-center sm:px-6">
+                <p className="text-sm font-medium tracking-wide text-[var(--dim)] uppercase">
+                  This is how much your dinner will cost this week
+                </p>
+                <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
+                  {money(data.weekTotalPence)}
+                </p>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {items.length === 0
+                    ? "Nothing on the shopping list yet — once this week's dishes are planned and priced at ASDA, the total lands here."
+                    : `${totals.priced} of ${items.length} items priced at ASDA${
+                        totals.priced < items.length
+                          ? " — the total grows as the rest get priced"
+                          : ""
+                      }. Ticking things off the list below doesn't change this figure.`}
+                </p>
+              </div>
+            </section>
+
+            {/* This week's food */}
+            <section aria-label="This week's food" className="pt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="font-serif text-2xl font-semibold">
+                  This week's food
+                </h2>
+                {data.weekOf && (
+                  <p className="text-sm text-[var(--dim)]">
+                    Week of {fmtShort(data.weekOf)}
+                  </p>
+                )}
+              </div>
+              {weekMeals.length === 0 ? (
+                <p className="mt-2 text-[var(--dim)]">
+                  Nothing planned yet. Add a dish from any recipe below with
+                  "+ This week".
+                </p>
+              ) : (
+                <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {weekMeals.map((meal) => {
+                    const recipe = recipes.find(
+                      (r) =>
+                        r.id === meal.recipeId ||
+                        r.title.toLowerCase() === meal.title.toLowerCase(),
+                    );
+                    return (
+                      <li
+                        key={meal.id}
+                        className="flex gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3"
+                      >
+                        {recipe && (
+                          <img
+                            src={thumbFor(recipe.title, recipe.category)}
+                            alt={recipe.title}
+                            className="h-20 w-20 shrink-0 rounded-lg object-cover"
+                            loading="lazy"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold tracking-wide text-[var(--accent)] uppercase">
+                            {meal.day}
+                            {meal.date ? ` · ${fmtShort(meal.date)}` : ""}
+                          </p>
+                          <p className="font-serif text-lg leading-snug font-semibold">
+                            {meal.title}
+                          </p>
+                          {recipe && (
+                            <p className="text-sm text-[var(--dim)]">
+                              Last ate: {fmtDate(recipe.lastAte)}
+                            </p>
+                          )}
+                          <div className="mt-1 flex flex-wrap gap-2">
+                            {recipe && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLastAte.mutate({
+                                    recipeId: recipe.id,
+                                    date: todayIso(),
+                                  })
+                                }
+                                className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-sm font-medium text-[var(--accent)]"
+                              >
+                                Ate it
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${meal.title} from this week`}
+                              onClick={() => removeFromWeek.mutate(meal.id)}
+                              className="rounded-full border border-[var(--border)] px-3 py-1 text-sm text-[var(--dim)]"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            {/* Shopping list */}
+            <section
+              aria-label="Shopping list"
+              className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+            >
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h2 className="font-serif text-2xl font-semibold">
+                    Shopping list
+                  </h2>
+                  <p className="text-sm text-[var(--dim)]">
+                    {items.length} items · {totals.tickedCount} ticked off
+                    {totals.priced < items.length &&
+                      ` · ${items.length - totals.priced} still waiting on an ASDA price`}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs tracking-wide text-[var(--dim)] uppercase">
+                    Still to buy
+                  </p>
+                  <p className="font-serif text-4xl font-semibold text-[var(--accent)]">
+                    {money(totals.remaining)}
+                  </p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {money(totals.total)} for the whole list
+                  </p>
+                  {totals.priced > 0 && (
+                    <p className="text-sm text-[var(--dim)]">
+                      Fresh {money(totals.fresh)} · Pantry staples{" "}
+                      {money(totals.pantry)}
+                    </p>
+                  )}
+                  {data.pricesNote && (
+                    <p className="text-xs text-[var(--dim)]">
+                      {data.pricesNote}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {items.length === 0 ? (
+                <p className="mt-4 text-[var(--dim)]">
+                  The list builds itself from this week's dishes. Add dishes
+                  above, or pop an extra in below.
+                </p>
+              ) : (
+                <ul className="mt-4 divide-y divide-[var(--border)]">
+                  {items.map((item) => (
+                    <ShoppingRow
+                      key={item.id}
+                      item={item}
+                      onToggle={(ticked) =>
+                        toggleItem.mutate({ id: item.id, ticked })
+                      }
+                      onRemove={() => removeItem.mutate(item.id)}
+                      onPrice={(pricePence) =>
+                        setPrice.mutate({ id: item.id, pricePence })
+                      }
+                    />
+                  ))}
+                </ul>
+              )}
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={copyShoppingList}
+                  className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+                >
+                  {copied === "list" ? "Copied ✓" : "Copy list"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => untickAll.mutate()}
+                  className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+                >
+                  Untick all
+                </button>
+              </div>
+
+              <form
+                className="mt-4 flex flex-wrap items-end gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitExtra();
+                }}
+              >
+                <div className="min-w-44 flex-1">
+                  <label htmlFor="extra-name" className="text-sm font-medium">
+                    Add an extra
+                  </label>
+                  <input
+                    id="extra-name"
+                    {...FIELDS.addShoppingItem.name}
+                    value={extraName}
+                    onChange={(e) => setExtraName(e.target.value)}
+                    placeholder="e.g. Kitchen roll"
+                    className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2"
+                  />
+                </div>
+                <div className="w-28">
+                  <label htmlFor="extra-price" className="text-sm font-medium">
+                    Price (£)
+                  </label>
+                  <input
+                    id="extra-price"
+                    aria-label="Price in pounds"
+                    inputMode="decimal"
+                    value={extraPrice}
+                    onChange={(e) => setExtraPrice(e.target.value)}
+                    placeholder="Optional"
+                    className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white"
+                >
+                  Add
+                </button>
+              </form>
+              {extraError && (
+                <p className="mt-2 text-sm text-[var(--accent)]">{extraError}</p>
+              )}
+              {addItem.error && (
+                <p className="mt-2 text-sm text-[var(--accent)]">
+                  {addItem.error.message}
+                </p>
+              )}
+            </section>
+
+            {/* Pick tonight */}
+            <section aria-label="Pick tonight's dinner" className="mt-8">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={pickTonight}
+                  className="rounded-full bg-[var(--sage)] px-5 py-2.5 font-medium text-white"
+                >
+                  Pick tonight's dinner
+                </button>
+                <p className="text-sm text-[var(--dim)]">
+                  A random full recipe, skipping anything already planned this
+                  week.
+                </p>
+              </div>
+              {pick && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(pick.id)}
+                  className="mt-3 flex w-full items-center gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3 text-left"
+                >
+                  <img
+                    src={thumbFor(pick.title, pick.category)}
+                    alt={pick.title}
+                    className="h-16 w-16 rounded-lg object-cover"
+                  />
+                  <span>
+                    <span className="block font-serif text-lg font-semibold">
+                      Tonight: {pick.title}
+                    </span>
+                    <span className="block text-sm text-[var(--dim)]">
+                      {pick.category} · tap to see the recipe
+                    </span>
+                  </span>
+                </button>
+              )}
+            </section>
+
+            {/* Recipes */}
+            <section aria-label="Recipes" className="mt-10">
+              <h2 className="font-serif text-2xl font-semibold">
+                All recipes{" "}
+                <span className="text-base font-normal text-[var(--dim)]">
+                  ({recipes.length})
+                </span>
+              </h2>
+
+              <div className="mt-3 flex flex-col gap-2">
+                <label className="sr-only" htmlFor="recipe-search">
+                  Search by dish or ingredient
+                </label>
+                <input
+                  id="recipe-search"
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search by dish or ingredient…"
+                  className="w-full rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <label className="sr-only" htmlFor="filter-category">
+                    Category
+                  </label>
+                  <select
+                    id="filter-category"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c === "All" ? "All categories" : c}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="sr-only" htmlFor="filter-source">
+                    Source
+                  </label>
+                  <select
+                    id="filter-source"
+                    value={platform}
+                    onChange={(e) => setPlatform(e.target.value)}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+                  >
+                    <option value="All">All sources</option>
+                    <option value="Facebook">Facebook</option>
+                    <option value="Instagram">Instagram</option>
+                    <option value="Pinterest">Pinterest</option>
+                    <option value="Meal plan">Meal plan</option>
+                  </select>
+                  <label className="sr-only" htmlFor="filter-type">
+                    Recipe type
+                  </label>
+                  <select
+                    id="filter-type"
+                    value={completeness}
+                    onChange={(e) => setCompleteness(e.target.value)}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+                  >
+                    <option value="All">Full, partial &amp; links</option>
+                    <option value="full">Full recipe</option>
+                    <option value="ingredients-only">Ingredients only</option>
+                    <option value="link-only">Link only</option>
+                  </select>
+                  <label className="sr-only" htmlFor="sort-recipes">
+                    Sort recipes
+                  </label>
+                  <select
+                    id="sort-recipes"
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value as SortKey)}
+                    className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+                  >
+                    <option value="az">A–Z</option>
+                    <option value="recent">Recently saved</option>
+                    <option value="least-eaten">Least recently eaten</option>
+                    <option value="most-eaten">Most recently eaten</option>
+                  </select>
+                </div>
+              </div>
+
+              {filtered.length === 0 ? (
+                <p className="mt-6 text-[var(--dim)]">
+                  No recipes match that — try a different search or filter.
+                </p>
+              ) : (
+                <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {filtered.map((r) => (
+                    <li
+                      key={r.id}
+                      className="overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(r.id)}
+                        className="block w-full text-left"
+                        aria-label={`View recipe: ${r.title}`}
+                      >
+                        <img
+                          src={thumbFor(r.title, r.category)}
+                          alt={r.title}
+                          className="h-36 w-full object-cover"
+                          loading="lazy"
+                        />
+                        <span className="block p-3 pb-1">
+                          <span className="block font-serif text-lg leading-snug font-semibold">
+                            {r.title}
+                          </span>
+                          <span className="mt-1 block text-sm text-[var(--dim)]">
+                            {r.category} · {completenessLabel(r)}
+                          </span>
+                          <span className="block text-sm text-[var(--dim)]">
+                            Last ate: {fmtDate(r.lastAte)}
+                          </span>
+                        </span>
+                      </button>
+                      <div className="flex gap-2 px-3 pb-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLastAte.mutate({
+                              recipeId: r.id,
+                              date: todayIso(),
+                            })
+                          }
+                          className="rounded-full bg-[var(--accent-soft)] px-3 py-1.5 text-sm font-medium text-[var(--accent)]"
+                        >
+                          We ate this today
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            addToWeek.mutate({ recipeId: r.id, day: "" })
+                          }
+                          className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm font-medium"
+                        >
+                          + This week
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <p className="mt-8 text-sm text-[var(--dim)]">
+                Saved-post counts: Facebook handed back 229 of 288 saves and
+                Instagram 636 of 967 when the cookbook was built, so a few
+                saved recipes may not have come back yet. The 69 recipes from
+                your Pinterest meal-prep board are in as link-only entries.
+                New saves are picked up by the weekly check on Sundays.
+              </p>
+            </section>
+          </>
+        )}
+      </main>
+
+      {selected && (
+        <RecipeDetail
+          recipe={selected}
+          inWeek={weekTitles.has(selected.title.toLowerCase())}
+          copied={copied}
+          setCopied={setCopied}
+          onClose={() => setSelectedId(null)}
+          onAteToday={() =>
+            setLastAte.mutate({ recipeId: selected.id, date: todayIso() })
+          }
+          onClearLastAte={() =>
+            setLastAte.mutate({ recipeId: selected.id, date: null })
+          }
+          onAddToWeek={(day) =>
+            addToWeek.mutate({ recipeId: selected.id, day })
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+function ShoppingRow({
+  item,
+  onToggle,
+  onRemove,
+  onPrice,
+}: {
+  item: ShoppingItem;
+  onToggle: (ticked: boolean) => void;
+  onRemove: () => void;
+  onPrice: (pricePence: number | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [priceError, setPriceError] = useState("");
+
+  const savePrice = () => {
+    const p = draft.trim().replace(/^£/, "");
+    if (!p) {
+      onPrice(null);
+      setEditing(false);
+      return;
+    }
+    const val = Number.parseFloat(p);
+    if (Number.isNaN(val) || val < 0) {
+      setPriceError("Enter an amount like 1.85.");
+      return;
+    }
+    setPriceError("");
+    onPrice(Math.round(val * 100));
+    setEditing(false);
+  };
+
+  return (
+    <li className="flex items-start gap-3 py-2.5">
+      <input
+        type="checkbox"
+        checked={item.ticked}
+        onChange={(e) => onToggle(e.target.checked)}
+        aria-label={`Tick off ${item.name}`}
+        className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
+      />
+      <div className="min-w-0 flex-1">
+        <p
+          className={
+            item.ticked
+              ? "text-[var(--dim)] line-through"
+              : "font-medium"
+          }
+        >
+          {item.name}
+        </p>
+        {item.forDish && (
+          <p className="text-sm text-[var(--dim)]">for {item.forDish}</p>
+        )}
+        {item.detail && (
+          <p className="text-sm text-[var(--dim)]">
+            {item.detail}
+            {item.pantry ? " · pantry staple" : ""}
+          </p>
+        )}
+        {priceError && (
+          <p className="text-sm text-[var(--accent)]">{priceError}</p>
+        )}
+      </div>
+      {editing ? (
+        <span className="flex items-center gap-1">
+          <label className="sr-only" htmlFor={`price-${item.id}`}>
+            Price for {item.name} in pounds
+          </label>
+          <input
+            id={`price-${item.id}`}
+            inputMode="decimal"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="1.85"
+            className="w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+          />
+          <button
+            type="button"
+            onClick={savePrice}
+            className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-white"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            aria-label="Cancel price edit"
+            onClick={() => setEditing(false)}
+            className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
+          >
+            ✕
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          aria-label={
+            item.pricePence != null
+              ? `Price for ${item.name}: ${money(item.pricePence)}. Tap to change`
+              : `Add an ASDA price for ${item.name}`
+          }
+          onClick={() => {
+            setDraft(
+              item.pricePence != null
+                ? (item.pricePence / 100).toFixed(2)
+                : "",
+            );
+            setEditing(true);
+          }}
+          className="shrink-0 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm font-semibold text-[var(--gold)]"
+        >
+          {item.pricePence != null ? money(item.pricePence) : "Add price"}
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label={`Remove ${item.name} from the shopping list`}
+        onClick={onRemove}
+        className="shrink-0 px-2 py-1 text-lg text-[var(--dim)]"
+      >
+        ×
+      </button>
+    </li>
+  );
+}
+
+const DAYS = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
+
+function RecipeDetail({
+  recipe,
+  inWeek,
+  copied,
+  setCopied,
+  onClose,
+  onAteToday,
+  onClearLastAte,
+  onAddToWeek,
+}: {
+  recipe: Recipe;
+  inWeek: boolean;
+  copied: string;
+  setCopied: (v: string) => void;
+  onClose: () => void;
+  onAteToday: () => void;
+  onClearLastAte: () => void;
+  onAddToWeek: (day: string) => void;
+}) {
+  const [day, setDay] = useState("Monday");
+
+  const flash = async (key: string, text: string) => {
+    if (await copyText(text)) {
+      setCopied(key);
+      window.setTimeout(() => setCopied(""), 2000);
+    }
+  };
+
+  const fullText = [
+    recipe.title,
+    "",
+    "Ingredients",
+    ...recipe.ingredients.map((i) => `- ${i}`),
+    "",
+    "Method",
+    ...recipe.method.map((s, i) => `${i + 1}. ${s}`),
+    recipe.sourceUrl ? `\nSource: ${recipe.sourceUrl}` : "",
+  ].join("\n");
+
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-y-auto bg-black/50"
+      role="dialog"
+      aria-modal="true"
+      aria-label={recipe.title}
+      onClick={onClose}
+    >
+      <div
+        className="mx-auto my-4 w-[min(94vw,42rem)] rounded-[var(--radius)] bg-[var(--surface)] text-[var(--text)] shadow-xl sm:my-8"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <img
+          src={thumbFor(recipe.title, recipe.category)}
+          alt={recipe.title}
+          className="h-52 w-full rounded-t-[var(--radius)] object-cover"
+        />
+        <div className="p-4 sm:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <h3 className="font-serif text-2xl leading-snug font-semibold">
+              {recipe.title}
+            </h3>
+            <button
+              type="button"
+              aria-label="Close recipe"
+              onClick={onClose}
+              className="rounded-full border border-[var(--border)] px-3 py-1 text-lg"
+            >
+              ✕
+            </button>
+          </div>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {recipe.category} · {completenessLabel(recipe)}
+            {recipe.sourceName ? ` · ${recipe.sourceName}` : ""}
+            {recipe.platform ? ` · saved on ${recipe.platform}` : ""}
+          </p>
+          <p className="mt-1 text-sm">
+            Last ate: <strong>{fmtDate(recipe.lastAte)}</strong>
+          </p>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onAteToday}
+              className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white"
+            >
+              We ate this today
+            </button>
+            {recipe.lastAte && (
+              <button
+                type="button"
+                onClick={onClearLastAte}
+                className="rounded-full border border-[var(--border)] px-4 py-2 text-sm"
+              >
+                Clear last-ate
+              </button>
+            )}
+            <label className="sr-only" htmlFor="week-day">
+              Day of the week
+            </label>
+            <select
+              id="week-day"
+              value={day}
+              onChange={(e) => setDay(e.target.value)}
+              className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+            >
+              {DAYS.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onAddToWeek(day)}
+              className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+            >
+              {inWeek ? "Add again this week" : "+ This week"}
+            </button>
+          </div>
+
+          {recipe.ingredients.length > 0 && (
+            <>
+              <h4 className="mt-5 font-serif text-lg font-semibold">
+                Ingredients
+              </h4>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {recipe.ingredients.map((ing, i) => (
+                  <li key={i}>{ing}</li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                onClick={() =>
+                  flash("ingredients", recipe.ingredients.join("\n"))
+                }
+                className="mt-2 rounded-full border border-[var(--border)] px-4 py-1.5 text-sm"
+              >
+                {copied === "ingredients"
+                  ? "Copied ✓"
+                  : "Copy ingredients"}
+              </button>
+            </>
+          )}
+
+          {recipe.method.length > 0 && (
+            <>
+              <h4 className="mt-5 font-serif text-lg font-semibold">Method</h4>
+              <ol className="mt-1 list-decimal space-y-2 pl-5">
+                {recipe.method.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
+            </>
+          )}
+
+          {recipe.ingredients.length === 0 && recipe.method.length === 0 && (
+            <p className="mt-4 text-[var(--dim)]">
+              The recipe itself lives at the source — the saved post didn't
+              include the text.
+            </p>
+          )}
+
+          {recipe.notes && (
+            <p className="mt-4 text-sm text-[var(--dim)]">{recipe.notes}</p>
+          )}
+
+          <div className="mt-5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => flash("recipe", fullText)}
+              className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+            >
+              {copied === "recipe" ? "Copied ✓" : "Copy recipe"}
+            </button>
+            {recipe.sourceUrl && (
+              <a
+                href={recipe.sourceUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-full bg-[var(--accent-soft)] px-4 py-2 text-sm font-medium text-[var(--accent)]"
+              >
+                View original
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
