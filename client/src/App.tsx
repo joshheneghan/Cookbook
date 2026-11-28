@@ -1007,15 +1007,45 @@ function ShoppingRow({
         className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
       />
       <div className="min-w-0 flex-1">
-        <p
-          className={
-            item.ticked
-              ? "text-[var(--dim)] line-through"
-              : "font-medium"
-          }
-        >
-          {item.name}
-        </p>
+        {item.detail ? (
+          <>
+            <p
+              className={
+                item.ticked
+                  ? "font-semibold text-[var(--dim)] line-through"
+                  : "font-semibold"
+              }
+            >
+              {item.detail}
+            </p>
+            <p
+              className={
+                item.ticked
+                  ? "text-sm text-[var(--dim)] line-through"
+                  : "text-sm text-[var(--dim)]"
+              }
+            >
+              {item.name}
+              {item.pantry ? " · pantry staple" : ""}
+            </p>
+          </>
+        ) : (
+          <p
+            className={
+              item.ticked
+                ? "text-[var(--dim)] line-through"
+                : "font-semibold"
+            }
+          >
+            {item.name}
+            {item.pantry ? (
+              <span className="text-sm font-normal text-[var(--dim)]">
+                {" "}
+                · pantry staple
+              </span>
+            ) : null}
+          </p>
+        )}
         {partial && item.qty != null && (
           <p className="text-sm font-medium text-[var(--gold)]">
             You have {qtyLabel(item.haveQty, item.unit)} of{" "}
@@ -1082,12 +1112,6 @@ function ShoppingRow({
         )}
         {haveError && (
           <p className="text-sm text-[var(--accent)]">{haveError}</p>
-        )}
-        {item.detail && (
-          <p className="text-sm text-[var(--dim)]">
-            {item.detail}
-            {item.pantry ? " · pantry staple" : ""}
-          </p>
         )}
         {item.priceCheckPending ? (
           <p className="text-sm font-medium text-[var(--gold)]">

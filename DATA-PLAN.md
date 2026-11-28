@@ -80,6 +80,9 @@
 ## Update — 28 Nov 2026 (week meal title fallback for unlinked plan entries)
 - Tuesday's planned meal "Subs" (1 Dec 2026) has no recipeId and its title doesn't exactly match the recipe "Meatball Subs" (id 199), so it wasn't clickable. The week-meal → recipe resolution in the client is now: match by recipeId when set; when the meal has no recipeId, fall back to an exact title match (case-insensitive), then to a match where the meal title is a whole word in the recipe title ("Subs" → "Meatball Subs"). Client-only change — no week-plan or shopping-list writes, so the priced, grouped list is untouched.
 
+## Update — 28 Nov 2026 (shopping list title/subtitle swap)
+- Josh asked for the shopping list rows to swap title and subtitle: the ASDA product title (the item's `detail`, e.g. product + pack) is now the bold title, and the ingredient title (the item's `name`, e.g. "5 onions") is the smaller subtitle underneath it, with the pantry-staple note kept on the subtitle. Items with no ASDA detail yet keep their ingredient name as the bold title so no row is left untitled. Client-only display change — no data, prices, ticks or grouping touched.
+
 ## Long-term data behavior
 - **Refresh policy**: No new schedule is created by this build; the existing Monday 9am saved-recipes check and Sunday 7:30pm meal-planning check-in drive the published actions (add_recipe, set_week_plan, set_last_ate, set_item_prices). ASDA prices are only ever written by set_item_prices / manual price edit from a real ASDA check — never invented; unpriced items display without a price and are excluded from totals.
 - **Growth**: recipes grow via add_recipe (deduped on title + source_url); shopping items are rebuilt from the week plan's ingredients (deduped by normalised name, preserving existing ticks and prices) plus manual extras.
