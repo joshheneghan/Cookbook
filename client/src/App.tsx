@@ -346,7 +346,7 @@ export function App() {
             ? ` — ${money(remainingPence(i))} of ${money(i.pricePence)} still to buy`
             : ` — ${money(i.pricePence)}`
           : "";
-      return `${marker} ${i.name}${have}${price}${i.forDish ? ` (${i.forDish})` : ""}`;
+      return `${marker} ${i.name}${have}${price}`;
     });
     const ok = await copyText(
       `Shopping list\n${lines.join("\n")}\nStill to buy: ${money(totals.remaining)}`,
@@ -465,32 +465,65 @@ export function App() {
               ) : (
                 <ul className="mt-3 grid gap-3 sm:grid-cols-2">
                   {weekMeals.map((meal) => {
-                    const recipe = recipes.find(
-                      (r) =>
-                        r.id === meal.recipeId ||
-                        r.title.toLowerCase() === meal.title.toLowerCase(),
-                    );
+                    let recipe =
+                      meal.recipeId != null
+                        ? recipes.find((r) => r.id === meal.recipeId)
+                        : undefined;
+                    if (!recipe && meal.recipeId == null) {
+                      // Title fallback for plan entries with no recipe
+                      // link: exact title first, then the meal title as
+                      // a whole word inside the recipe title ("Subs"
+                      // finds "Meatball Subs").
+                      const t = meal.title.trim().toLowerCase();
+                      recipe =
+                        recipes.find(
+                          (r) => r.title.toLowerCase() === t,
+                        ) ??
+                        recipes.find((r) =>
+                          r.title
+                            .toLowerCase()
+                            .split(/[^a-z0-9]+/)
+                            .includes(t),
+                        );
+                    }
                     return (
                       <li
                         key={meal.id}
                         className="flex gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3"
                       >
                         {recipe && (
-                          <img
-                            src={thumbFor(recipe.title, recipe.category)}
-                            alt={recipe.title}
-                            className="h-20 w-20 shrink-0 rounded-lg object-cover"
-                            loading="lazy"
-                          />
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(recipe.id)}
+                            aria-label={`View recipe: ${meal.title}`}
+                            className="shrink-0"
+                          >
+                            <img
+                              src={thumbFor(recipe.title, recipe.category)}
+                              alt={recipe.title}
+                              className="h-20 w-20 rounded-lg object-cover"
+                              loading="lazy"
+                            />
+                          </button>
                         )}
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-semibold tracking-wide text-[var(--accent)] uppercase">
                             {meal.day}
                             {meal.date ? ` · ${fmtShort(meal.date)}` : ""}
                           </p>
-                          <p className="font-serif text-lg leading-snug font-semibold">
-                            {meal.title}
-                          </p>
+                          {recipe ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedId(recipe.id)}
+                              className="text-left font-serif text-lg leading-snug font-semibold"
+                            >
+                              {meal.title}
+                            </button>
+                          ) : (
+                            <p className="font-serif text-lg leading-snug font-semibold">
+                              {meal.title}
+                            </p>
+                          )}
                           {recipe && (
                             <p className="text-sm text-[var(--dim)]">
                               Last ate: {fmtDate(recipe.lastAte)}
@@ -969,17 +1002,8 @@ function ShoppingRow({
         ref={(el) => {
           if (el) el.indeterminate = partial;
         }}
-        onChange={(e) => {
-          // A counted line asks how many he already has instead of
-          // ticking the whole line off in one tap.
-          if (counted && e.target.checked) openAsk();
-          else onToggle(e.target.checked);
-        }}
-        aria-label={
-          counted
-            ? `Tick off ${item.name} — asks how many you already have`
-            : `Tick off ${item.name}`
-        }
+        onChange={(e) => onToggle(e.target.checked)}
+        aria-label={`Tick off ${item.name}`}
         className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
       />
       <div className="min-w-0 flex-1">
@@ -1058,9 +1082,6 @@ function ShoppingRow({
         )}
         {haveError && (
           <p className="text-sm text-[var(--accent)]">{haveError}</p>
-        )}
-        {item.forDish && (
-          <p className="text-sm text-[var(--dim)]">for {item.forDish}</p>
         )}
         {item.detail && (
           <p className="text-sm text-[var(--dim)]">
