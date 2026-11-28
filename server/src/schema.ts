@@ -66,6 +66,21 @@ export const shoppingItems = sqliteTable("shopping_items", {
   sortOrder: integer("sort_order").notNull().default(0),
 });
 
+// shops: one row per finished shop, written by finishShop when Josh taps
+// "Shop finished": the estimated total of the ticked items he cleared
+// (sum of their stored ASDA prices; pricedCount of itemCount had a price)
+// against what he actually paid, so estimates vs reality stay on record.
+export const shops = sqliteTable("shops", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  estimatedPence: integer("estimated_pence").notNull(),
+  paidPence: integer("paid_pence").notNull(),
+  itemCount: integer("item_count").notNull(),
+  pricedCount: integer("priced_count").notNull(),
+});
+
 export const meta = sqliteTable("meta", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),

@@ -11,6 +11,7 @@ const FIELDS = actionFields<typeof Actions>();
 type Cookbook = ApiResponse<typeof api, "getCookbook">;
 type Recipe = Cookbook["recipes"][number];
 type ShoppingItem = Cookbook["shoppingItems"][number];
+type Shop = Cookbook["shops"][number];
 
 const CATEGORIES = [
   "All",
@@ -265,6 +266,22 @@ function itemGroup(item: ShoppingItem): ShopGroup {
   return "Everything else";
 }
 
+// Resolve a dish title to a recipe: exact title first, then the title as
+// a whole word inside the recipe title ("Subs" finds "Meatball Subs").
+function recipeForTitle(recipes: Recipe[], title: string): Recipe | undefined {
+  const t = title.trim().toLowerCase();
+  if (!t) return undefined;
+  return (
+    recipes.find((r) => r.title.toLowerCase() === t) ??
+    recipes.find((r) =>
+      r.title
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .includes(t),
+    )
+  );
+}
+
 function completenessLabel(r: Recipe): string {
   if (r.completeness === "full") return "Full recipe";
   if (r.completeness === "ingredients-only") return "Ingredients only";
@@ -314,9 +331,31 @@ export function App() {
       await api.setItemPrice(v),
     onSuccess: invalidate,
   });
+  const updateItem = useMutation({
+    mutationFn: async (v: {
+      id: number;
+      name: string;
+      detail: string;
+      pricePence: number | null;
+      qty: number | null;
+      unit: string;
+    }) => await api.updateShoppingItem(v),
+    onSuccess: invalidate,
+  });
   const refreshCost = useMutation({
     mutationFn: async () => await api.refreshWeekCost({}),
     onSuccess: invalidate,
+  });
+  const finishShop = useMutation({
+    mutationFn: async (v: { paidPence: number }) =>
+      await api.finishShop(v),
+    onSuccess: () => {
+      setShopStage("idle");
+      setShopPaid("");
+      setShopError("");
+      invalidate();
+    },
+    onError: (e) => setShopError(e.message),
   });
   const requestCheck = useMutation({
     mutationFn: async (id: number) => await api.requestPriceCheck({ id }),
@@ -352,11 +391,20 @@ export function App() {
   const [extraPrice, setExtraPrice] = useState("");
   const [extraError, setExtraError] = useState("");
   const [copied, setCopied] = useState("");
+  // "Shop finished" flow: confirm the clear-out first (it can't be
+  // undone), then ask what the shop actually cost before anything is
+  // deleted or recorded.
+  const [shopStage, setShopStage] = useState<"idle" | "confirm" | "amount">(
+    "idle",
+  );
+  const [shopPaid, setShopPaid] = useState("");
+  const [shopError, setShopError] = useState("");
 
   const data = cookbook.data;
   const recipes = useMemo(() => data?.recipes ?? [], [data]);
   const weekMeals = data?.weekMeals ?? [];
   const items = data?.shoppingItems ?? [];
+  const shops = data?.shops ?? [];
 
   const weekTitles = useMemo(
     () => new Set(weekMeals.map((m) => m.title.toLowerCase())),
@@ -390,11 +438,18 @@ export function App() {
     };
   }, [items]);
 
-  // The list grouped into supermarket sections for display. Items keep
-  // the server's order (unticked first) inside each group.
+  // Ticked-off items collect in their own "Ticked" section at the bottom
+  // of the list; everything still to buy stays on top, grouped into
+  // supermarket sections. Partly ticked items are not ticked, so they
+  // stay on top.
+  const tickedItems = useMemo(() => items.filter((i) => i.ticked), [items]);
+
+  // The still-to-buy list grouped into supermarket sections for display.
+  // Items keep the server's order inside each group.
   const groupedItems = useMemo(() => {
     const byGroup = new Map<ShopGroup, ShoppingItem[]>();
     for (const item of items) {
+      if (item.ticked) continue;
       const g = itemGroup(item);
       const arr = byGroup.get(g);
       if (arr) arr.push(item);
@@ -500,12 +555,50 @@ export function App() {
     const sections = groupedItems.map(
       (g) => `${g.name}\n${g.items.map(lineFor).join("\n")}`,
     );
+    if (tickedItems.length > 0) {
+      sections.push(
+        `Ticked\n${tickedItems.map(lineFor).join("\n")}`,
+      );
+    }
     const ok = await copyText(
       `Shopping list\n\n${sections.join("\n\n")}\n\nStill to buy: ${money(totals.remaining)}`,
     );
     setCopied(ok ? "list" : "");
     if (ok) window.setTimeout(() => setCopied(""), 2000);
   };
+
+  const tickedEstimate = tickedItems.reduce(
+    (sum, i) => sum + (i.pricePence ?? 0),
+    0,
+  );
+  const tickedPriced = tickedItems.filter((i) => i.pricePence != null).length;
+
+  const submitFinishShop = () => {
+    const p = shopPaid.trim().replace(/^£/, "");
+    const val = Number.parseFloat(p);
+    if (!p || Number.isNaN(val) || val < 0) {
+      setShopError("Enter what the shop came to, like 72.50.");
+      return;
+    }
+    setShopError("");
+    finishShop.mutate({ paidPence: Math.round(val * 100) });
+  };
+
+  const renderRow = (item: ShoppingItem) => (
+    <ShoppingRow
+      key={item.id}
+      item={item}
+      recipes={recipes}
+      onOpenRecipe={(recipeId) => setSelectedId(recipeId)}
+      onToggle={(ticked) => toggleItem.mutate({ id: item.id, ticked })}
+      onSetHave={(haveQty) => setHave.mutate({ id: item.id, haveQty })}
+      onRemove={() => removeItem.mutate(item.id)}
+      onPrice={(pricePence) => setPrice.mutate({ id: item.id, pricePence })}
+      onEdit={(v) => updateItem.mutate({ id: item.id, ...v })}
+      onRequestCheck={() => requestCheck.mutate(item.id)}
+      checkPending={requestCheck.isPending}
+    />
+  );
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
@@ -622,21 +715,8 @@ export function App() {
                         ? recipes.find((r) => r.id === meal.recipeId)
                         : undefined;
                     if (!recipe && meal.recipeId == null) {
-                      // Title fallback for plan entries with no recipe
-                      // link: exact title first, then the meal title as
-                      // a whole word inside the recipe title ("Subs"
-                      // finds "Meatball Subs").
-                      const t = meal.title.trim().toLowerCase();
-                      recipe =
-                        recipes.find(
-                          (r) => r.title.toLowerCase() === t,
-                        ) ??
-                        recipes.find((r) =>
-                          r.title
-                            .toLowerCase()
-                            .split(/[^a-z0-9]+/)
-                            .includes(t),
-                        );
+                      // Title fallback for plan entries with no recipe link.
+                      recipe = recipeForTitle(recipes, meal.title);
                     }
                     return (
                       <li
@@ -755,6 +835,101 @@ export function App() {
                 </div>
               </div>
 
+              {totals.tickedCount > 0 && shopStage === "idle" && (
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShopError("");
+                      setShopStage("confirm");
+                    }}
+                    className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white"
+                  >
+                    Shop finished
+                  </button>
+                </div>
+              )}
+              {tickedItems.length > 0 && shopStage === "confirm" && (
+                <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
+                  <p className="font-medium">Finish this shop?</p>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    This deletes the {tickedItems.length}{" "}
+                    {tickedItems.length === 1 ? "ticked item" : "ticked items"}{" "}
+                    from the list, and it can't be undone. Anything unticked
+                    stays on the list.
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShopError("");
+                        setShopStage("amount");
+                      }}
+                      className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white"
+                    >
+                      Yes, shop finished
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShopStage("idle")}
+                      className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+              {tickedItems.length > 0 && shopStage === "amount" && (
+                <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
+                  <label htmlFor="shop-paid" className="font-medium">
+                    How much was this shop?
+                  </label>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    Estimated total for the {tickedItems.length}{" "}
+                    {tickedItems.length === 1 ? "ticked item" : "ticked items"}:{" "}
+                    {money(tickedEstimate)}
+                    {tickedPriced < tickedItems.length &&
+                      ` — ${tickedPriced} of ${tickedItems.length} had an ASDA price, so the estimate only covers those`}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span aria-hidden="true" className="font-medium">
+                      £
+                    </span>
+                    <input
+                      id="shop-paid"
+                      aria-label="What this shop actually cost, in pounds"
+                      inputMode="decimal"
+                      value={shopPaid}
+                      onChange={(e) => setShopPaid(e.target.value)}
+                      placeholder="72.50"
+                      className="w-28 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+                    />
+                    <button
+                      type="button"
+                      onClick={submitFinishShop}
+                      disabled={finishShop.isPending}
+                      className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
+                    >
+                      {finishShop.isPending
+                        ? "Recording…"
+                        : "Record shop & clear ticked items"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShopStage("confirm")}
+                      className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
+                    >
+                      Back
+                    </button>
+                  </div>
+                  {shopError && (
+                    <p className="mt-2 text-sm text-[var(--accent)]">
+                      {shopError}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {items.length === 0 ? (
                 <p className="mt-4 text-[var(--dim)]">
                   The list builds itself from this week's dishes. Add dishes
@@ -768,27 +943,20 @@ export function App() {
                         {group.name}
                       </h3>
                       <ul className="divide-y divide-[var(--border)]">
-                        {group.items.map((item) => (
-                          <ShoppingRow
-                            key={item.id}
-                            item={item}
-                            onToggle={(ticked) =>
-                              toggleItem.mutate({ id: item.id, ticked })
-                            }
-                            onSetHave={(haveQty) =>
-                              setHave.mutate({ id: item.id, haveQty })
-                            }
-                            onRemove={() => removeItem.mutate(item.id)}
-                            onPrice={(pricePence) =>
-                              setPrice.mutate({ id: item.id, pricePence })
-                            }
-                            onRequestCheck={() => requestCheck.mutate(item.id)}
-                            checkPending={requestCheck.isPending}
-                          />
-                        ))}
+                        {group.items.map(renderRow)}
                       </ul>
                     </div>
                   ))}
+                  {tickedItems.length > 0 && (
+                    <div className="mt-4">
+                      <h3 className="text-xs font-semibold tracking-wide text-[var(--dim)] uppercase">
+                        Ticked
+                      </h3>
+                      <ul className="divide-y divide-[var(--border)]">
+                        {tickedItems.map(renderRow)}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -864,6 +1032,60 @@ export function App() {
                 </p>
               )}
             </section>
+
+            {/* Shop history: estimated vs actually paid, per finished shop */}
+            {shops.length > 0 && (
+              <section
+                aria-label="Shop history"
+                className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+              >
+                <h2 className="font-serif text-2xl font-semibold">
+                  Shop history
+                </h2>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {shops.length}{" "}
+                  {shops.length === 1 ? "finished shop" : "finished shops"} ·
+                  estimated{" "}
+                  {money(shops.reduce((s, x) => s + x.estimatedPence, 0))} in
+                  total · paid{" "}
+                  {money(shops.reduce((s, x) => s + x.paidPence, 0))}
+                </p>
+                <ul className="mt-2 divide-y divide-[var(--border)]">
+                  {shops.map((shop) => {
+                    const diff = shop.paidPence - shop.estimatedPence;
+                    return (
+                      <li
+                        key={shop.id}
+                        className="flex flex-wrap items-baseline justify-between gap-2 py-2.5"
+                      >
+                        <div>
+                          <p className="font-medium">
+                            {fmtDateTime(shop.finishedAt)}
+                          </p>
+                          <p className="text-sm text-[var(--dim)]">
+                            {shop.itemCount}{" "}
+                            {shop.itemCount === 1 ? "item" : "items"}
+                            {shop.pricedCount < shop.itemCount &&
+                              ` · ${shop.pricedCount} of them priced`}
+                          </p>
+                        </div>
+                        <p className="text-sm">
+                          Estimated {money(shop.estimatedPence)} · Paid{" "}
+                          {money(shop.paidPence)}{" "}
+                          <span className="font-medium text-[var(--gold)]">
+                            {diff === 0
+                              ? "· spot on"
+                              : diff > 0
+                                ? `· ${money(diff)} over`
+                                : `· ${money(-diff)} under`}
+                          </span>
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
 
             {/* Pick tonight */}
             <section aria-label="Pick tonight's dinner" className="mt-8">
@@ -1087,18 +1309,30 @@ export function App() {
 
 function ShoppingRow({
   item,
+  recipes,
+  onOpenRecipe,
   onToggle,
   onSetHave,
   onRemove,
   onPrice,
+  onEdit,
   onRequestCheck,
   checkPending,
 }: {
   item: ShoppingItem;
+  recipes: Recipe[];
+  onOpenRecipe: (recipeId: number) => void;
   onToggle: (ticked: boolean) => void;
   onSetHave: (haveQty: number) => void;
   onRemove: () => void;
   onPrice: (pricePence: number | null) => void;
+  onEdit: (v: {
+    name: string;
+    detail: string;
+    pricePence: number | null;
+    qty: number | null;
+    unit: string;
+  }) => void;
   onRequestCheck: () => void;
   checkPending: boolean;
 }) {
@@ -1109,6 +1343,13 @@ function ShoppingRow({
   const [haveDraft, setHaveDraft] = useState("");
   const [haveError, setHaveError] = useState("");
   const [showDetail, setShowDetail] = useState(false);
+  const [editingItem, setEditingItem] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDetail, setEditDetail] = useState("");
+  const [editQty, setEditQty] = useState("");
+  const [editUnit, setEditUnit] = useState("");
+  const [editPrice, setEditPrice] = useState("");
+  const [editError, setEditError] = useState("");
 
   const savePrice = () => {
     const p = draft.trim().replace(/^£/, "");
@@ -1129,6 +1370,54 @@ function ShoppingRow({
 
   const partial = isPartial(item);
   const counted = item.qty != null && item.qty > 0;
+
+  const openEdit = () => {
+    setEditName(item.name);
+    setEditDetail(item.detail);
+    setEditQty(item.qty != null ? String(item.qty) : "");
+    setEditUnit(item.unit);
+    setEditPrice(
+      item.pricePence != null ? (item.pricePence / 100).toFixed(2) : "",
+    );
+    setEditError("");
+    setEditingItem(true);
+  };
+
+  const saveEdit = () => {
+    const name = editName.trim();
+    if (!name) {
+      setEditError("Give the item a name first.");
+      return;
+    }
+    let qty: number | null = null;
+    if (editQty.trim()) {
+      const val = Number.parseFloat(editQty.trim());
+      if (Number.isNaN(val) || val < 0) {
+        setEditError("Quantity needs to be a number, or left blank.");
+        return;
+      }
+      qty = val;
+    }
+    let pricePence: number | null = null;
+    const p = editPrice.trim().replace(/^£/, "");
+    if (p) {
+      const val = Number.parseFloat(p);
+      if (Number.isNaN(val) || val < 0) {
+        setEditError("Price needs to be an amount like 1.85, or left blank.");
+        return;
+      }
+      pricePence = Math.round(val * 100);
+    }
+    setEditError("");
+    onEdit({
+      name,
+      detail: editDetail.trim(),
+      pricePence,
+      qty,
+      unit: qty != null ? editUnit.trim() : "",
+    });
+    setEditingItem(false);
+  };
 
   const openAsk = () => {
     setHaveDraft(item.haveQty > 0 ? String(item.haveQty) : "");
@@ -1217,7 +1506,7 @@ function ShoppingRow({
               ` · ${money(remainingPence(item))} of ${money(item.pricePence)} left to pay`}
           </p>
         )}
-        {!asking && (counted || item.forDish || item.manual) && (
+        {!asking && !editingItem && (
           <div className="mt-0.5 flex flex-wrap gap-2">
             {counted && (
               <button
@@ -1246,6 +1535,120 @@ function ShoppingRow({
                 {showDetail ? "Less detail" : "More detail"}
               </button>
             )}
+            <button
+              type="button"
+              onClick={openEdit}
+              aria-label={`Edit ${item.name}`}
+              className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+            >
+              Edit
+            </button>
+          </div>
+        )}
+        {editingItem && (
+          <div className="mt-1.5 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5">
+            <div>
+              <label
+                htmlFor={`edit-name-${item.id}`}
+                className="text-sm font-medium"
+              >
+                Item
+              </label>
+              <input
+                id={`edit-name-${item.id}`}
+                {...FIELDS.updateShoppingItem.name}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+              />
+            </div>
+            <div className="mt-2">
+              <label
+                htmlFor={`edit-detail-${item.id}`}
+                className="text-sm font-medium"
+              >
+                ASDA product
+              </label>
+              <input
+                id={`edit-detail-${item.id}`}
+                {...FIELDS.updateShoppingItem.detail}
+                value={editDetail}
+                onChange={(e) => setEditDetail(e.target.value)}
+                placeholder="No ASDA product yet"
+                className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <div>
+                <label
+                  htmlFor={`edit-qty-${item.id}`}
+                  className="text-sm font-medium"
+                >
+                  Quantity
+                </label>
+                <input
+                  id={`edit-qty-${item.id}`}
+                  {...FIELDS.updateShoppingItem.qty}
+                  inputMode="decimal"
+                  value={editQty}
+                  onChange={(e) => setEditQty(e.target.value)}
+                  placeholder="—"
+                  className="mt-0.5 w-24 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`edit-unit-${item.id}`}
+                  className="text-sm font-medium"
+                >
+                  Unit
+                </label>
+                <input
+                  id={`edit-unit-${item.id}`}
+                  {...FIELDS.updateShoppingItem.unit}
+                  value={editUnit}
+                  onChange={(e) => setEditUnit(e.target.value)}
+                  placeholder="g, ml, tins…"
+                  className="mt-0.5 w-24 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`edit-price-${item.id}`}
+                  className="text-sm font-medium"
+                >
+                  Price (£)
+                </label>
+                <input
+                  id={`edit-price-${item.id}`}
+                  inputMode="decimal"
+                  value={editPrice}
+                  onChange={(e) => setEditPrice(e.target.value)}
+                  placeholder="1.85"
+                  className="mt-0.5 w-24 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+                />
+              </div>
+            </div>
+            {editError && (
+              <p className="mt-2 text-sm text-[var(--accent)]">{editError}</p>
+            )}
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={saveEdit}
+                className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                aria-label="Cancel editing this item"
+                onClick={() => setEditingItem(false)}
+                className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         )}
         {showDetail && (
@@ -1254,9 +1657,25 @@ function ShoppingRow({
               <>
                 <p className="font-medium">For this week's:</p>
                 <ul className="mt-0.5 list-inside list-disc">
-                  {item.forDish.split(", ").map((dish) => (
-                    <li key={dish}>{dish}</li>
-                  ))}
+                  {item.forDish.split(", ").map((dish) => {
+                    const dishRecipe = recipeForTitle(recipes, dish);
+                    return (
+                      <li key={dish}>
+                        {dishRecipe ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRecipe(dishRecipe.id)}
+                            aria-label={`View recipe: ${dish}`}
+                            className="font-medium text-[var(--accent)] underline underline-offset-2"
+                          >
+                            {dish}
+                          </button>
+                        ) : (
+                          dish
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             ) : (

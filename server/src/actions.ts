@@ -35,7 +35,7 @@
 // (the price covers the whole line as listed at ASDA).
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import {
@@ -87,6 +87,15 @@ const shoppingItemOut = z.object({
   manual: z.boolean(),
 });
 
+const shopOut = z.object({
+  id: z.number(),
+  finishedAt: z.string(),
+  estimatedPence: z.number(),
+  paidPence: z.number(),
+  itemCount: z.number(),
+  pricedCount: z.number(),
+});
+
 const cookbookResponse = z.object({
   seeded: z.boolean(),
   weekOf: z.string().nullable(),
@@ -97,6 +106,7 @@ const cookbookResponse = z.object({
   recipes: z.array(recipeOut),
   weekMeals: z.array(weekMealOut),
   shoppingItems: z.array(shoppingItemOut),
+  shops: z.array(shopOut),
 });
 
 type CookbookResponse = z.infer<typeof cookbookResponse>;
@@ -510,11 +520,12 @@ function remainingPenceOf(item: {
 
 async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
   const db = ctx.db<typeof schema>();
-  const [recipeRows, weekRows, itemRows, metaRows] = await Promise.all([
+  const [recipeRows, weekRows, itemRows, metaRows, shopRows] = await Promise.all([
     db.select().from(schema.recipes).orderBy(asc(schema.recipes.title)),
     db.select().from(schema.weekMeals).orderBy(asc(schema.weekMeals.sortOrder), asc(schema.weekMeals.id)),
     db.select().from(schema.shoppingItems).orderBy(asc(schema.shoppingItems.ticked), asc(schema.shoppingItems.sortOrder), asc(schema.shoppingItems.id)),
     db.select().from(schema.meta),
+    db.select().from(schema.shops).orderBy(desc(schema.shops.finishedAt), desc(schema.shops.id)),
   ]);
   const weekOf = metaRows.find((m) => m.key === "week_of")?.value ?? null;
   const pricesNote = metaRows.find((m) => m.key === "prices_note")?.value ?? null;
@@ -621,6 +632,14 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       remainingQty:
         i.qty != null ? Math.max(0, i.qty - Math.min(i.haveQty, i.qty)) : null,
       manual: i.manual === 1,
+    })),
+    shops: shopRows.map((s) => ({
+      id: s.id,
+      finishedAt: s.finishedAt.toISOString(),
+      estimatedPence: s.estimatedPence,
+      paidPence: s.paidPence,
+      itemCount: s.itemCount,
+      pricedCount: s.pricedCount,
     })),
   };
 }
@@ -1270,6 +1289,79 @@ export const Actions = {
     },
   }),
 
+  updateShoppingItem: defineAction({
+    description: "Edits one shopping list item in place: its ingredient name, its ASDA product detail, its quantity and unit, and its ASDA price in pence (null clears the price; a blank quantity makes the line uncounted). The amount already had is kept but clamped to the new quantity, and the line stays fully ticked only if that amount still covers the whole line. Totals are derived from the stored items on read, so they update from the edited values.",
+    request: z.object({
+      id: z.number().int().positive(),
+      name: z.string().trim().min(1).max(200),
+      detail: z.string().trim().max(200),
+      pricePence: z.number().int().min(0).max(100000).nullable(),
+      qty: z.number().min(0).max(1000000).nullable(),
+      unit: z.string().trim().max(20),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      const row = (
+        await db
+          .select()
+          .from(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, args.id))
+      )[0];
+      if (!row) throw new Error("updateShoppingItem: item not found");
+      const qty = args.qty != null && args.qty > 0 ? args.qty : null;
+      const unit = qty != null ? args.unit.toLowerCase() : "";
+      const haveQty = qty != null ? Math.min(row.haveQty, qty) : 0;
+      const ticked =
+        qty != null ? (haveQty >= qty ? 1 : 0) : row.ticked;
+      const priceChanged = args.pricePence !== row.pricePence;
+      // A counted line's name carries its amount ("5 onions"). When the
+      // amount changes and the submitted name still carries the OLD
+      // amount as written, rebuild the name with the new amount so the
+      // two don't disagree; a name he retyped himself is kept verbatim.
+      let name = args.name;
+      if (qty != null && (qty !== row.qty || unit !== row.unit)) {
+        const parsedOld = parseIngredient(row.name);
+        const parsedSubmitted = parseIngredient(args.name);
+        if (
+          parsedOld.qty != null &&
+          parsedOld.qty === row.qty &&
+          parsedOld.unit === row.unit &&
+          parsedSubmitted.qty === row.qty &&
+          parsedSubmitted.unit === row.unit
+        ) {
+          name = combinedName({
+            item: parsedSubmitted.item,
+            unit,
+            qty,
+            fallbackName: args.name,
+          });
+        }
+      }
+      await db
+        .update(schema.shoppingItems)
+        .set({
+          name,
+          detail: args.detail,
+          pricePence: args.pricePence,
+          qty,
+          unit,
+          haveQty,
+          ticked,
+          ...(priceChanged
+            ? {
+                priceCheckedAt:
+                  args.pricePence != null ? new Date() : row.priceCheckedAt,
+                priceCheckRequestedAt: null,
+              }
+            : {}),
+        })
+        .where(eq(schema.shoppingItems.id, args.id));
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
   setItemPrices: defineAction({
     description: "Bulk-sets ASDA prices (in pence) on shopping items from the weekly ASDA price check, matched by item id when given, otherwise by name. Can also set the ASDA product/pack detail and pantry-staple flag. Items not listed keep their current price.",
     request: z.object({
@@ -1413,6 +1505,53 @@ export const Actions = {
       await db.update(schema.shoppingItems).set({ ticked: 0, haveQty: 0 });
       ctx.invalidateQueries();
       return OK;
+    },
+  }),
+
+  finishShop: defineAction({
+    description: "Finishes a shop: records it in the shop history — the estimated total being the sum of the stored ASDA prices of the items currently ticked off, against the amount Josh says he actually paid (paidPence) — then deletes every ticked item from the shopping list. Unticked and partly ticked items stay. Fails when nothing is ticked.",
+    request: z.object({
+      paidPence: z.number().int().min(0).max(100000),
+    }),
+    response: z.object({
+      estimatedPence: z.number(),
+      paidPence: z.number(),
+      itemCount: z.number(),
+      pricedCount: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const ticked = await db
+        .select()
+        .from(schema.shoppingItems)
+        .where(eq(schema.shoppingItems.ticked, 1));
+      if (ticked.length === 0)
+        throw new Error("Nothing is ticked off yet, so there is no shop to finish.");
+      const estimatedPence = ticked.reduce(
+        (sum, i) => sum + (i.pricePence ?? 0),
+        0,
+      );
+      const pricedCount = ticked.filter((i) => i.pricePence != null).length;
+      const statements: BatchItem<"sqlite">[] = [
+        db.insert(schema.shops).values({
+          estimatedPence,
+          paidPence: args.paidPence,
+          itemCount: ticked.length,
+          pricedCount,
+        }),
+        db
+          .delete(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.ticked, 1)),
+      ];
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      ctx.invalidateQueries();
+      return {
+        estimatedPence,
+        paidPence: args.paidPence,
+        itemCount: ticked.length,
+        pricedCount,
+      };
     },
   }),
 

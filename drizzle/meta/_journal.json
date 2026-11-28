@@ -36,6 +36,13 @@
       "when": 1795890724082,
       "tag": "0005_add_partial_tick_quantities",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795905909788,
+      "tag": "0006_add_shops_table",
+      "breakpoints": true
     }
   ]
 }
