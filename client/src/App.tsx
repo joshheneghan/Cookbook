@@ -78,6 +78,62 @@ function money(pence: number): string {
   return `£${(pence / 100).toFixed(2)}`;
 }
 
+// Mirrors the server's quantity formatting: whole numbers plain,
+// common fractions as glyphs, spoons back in tbsp when they divide by 3.
+function fmtQty(n: number): string {
+  const rounded = Math.round(n * 100) / 100;
+  if (Number.isInteger(rounded)) return String(rounded);
+  const whole = Math.floor(rounded);
+  const frac = rounded - whole;
+  const glyphs: [number, string][] = [
+    [0.25, "¼"],
+    [0.5, "½"],
+    [0.75, "¾"],
+    [1 / 3, "⅓"],
+    [2 / 3, "⅔"],
+  ];
+  for (const [value, glyph] of glyphs) {
+    if (Math.abs(frac - value) < 0.02)
+      return whole > 0 ? `${whole}${glyph}` : glyph;
+  }
+  return String(Math.round(rounded * 10) / 10);
+}
+
+function qtyLabel(qty: number, unit: string): string {
+  const q = fmtQty(qty);
+  if (!unit) return q;
+  if (unit === "tsp") {
+    const tbsp = qty / 3;
+    if (Math.abs(tbsp - Math.round(tbsp)) < 1e-9)
+      return `${fmtQty(Math.round(tbsp))} tbsp`;
+    return `${q} tsp`;
+  }
+  if (unit === "g" || unit === "ml" || unit === "cm") return `${q} ${unit}`;
+  return `${q} ${qty === 1 ? unit : `${unit}s`}`;
+}
+
+// The share of a line's price still to buy — mirrors the server: a
+// partly ticked counted line costs the fraction of it still to buy.
+function remainingPence(item: ShoppingItem): number {
+  if (item.pricePence == null) return 0;
+  if (item.ticked) return 0;
+  if (item.qty != null && item.qty > 0 && item.haveQty > 0) {
+    const fraction = Math.min(item.haveQty, item.qty) / item.qty;
+    return Math.round(item.pricePence * (1 - fraction));
+  }
+  return item.pricePence;
+}
+
+function isPartial(item: ShoppingItem): boolean {
+  return (
+    !item.ticked &&
+    item.qty != null &&
+    item.haveQty > 0 &&
+    item.remainingQty != null &&
+    item.remainingQty > 0
+  );
+}
+
 function completenessLabel(r: Recipe): string {
   if (r.completeness === "full") return "Full recipe";
   if (r.completeness === "ingredients-only") return "Ingredients only";
@@ -106,6 +162,11 @@ export function App() {
   const toggleItem = useMutation({
     mutationFn: async (v: { id: number; ticked: boolean }) =>
       await api.toggleShoppingItem(v),
+    onSuccess: invalidate,
+  });
+  const setHave = useMutation({
+    mutationFn: async (v: { id: number; haveQty: number }) =>
+      await api.setItemHaveQty(v),
     onSuccess: invalidate,
   });
   const addItem = useMutation({
@@ -181,9 +242,10 @@ export function App() {
       if (i.pricePence != null) {
         priced++;
         total += i.pricePence;
-        if (!i.ticked) remaining += i.pricePence;
-        if (i.pantry) pantry += i.pricePence;
-        else fresh += i.pricePence;
+        const left = remainingPence(i);
+        remaining += left;
+        if (i.pantry) pantry += left;
+        else fresh += left;
       }
     }
     return {
@@ -193,6 +255,7 @@ export function App() {
       fresh,
       pantry,
       tickedCount: items.filter((i) => i.ticked).length,
+      partialCount: items.filter((i) => isPartial(i)).length,
     };
   }, [items]);
 
@@ -270,10 +333,21 @@ export function App() {
   };
 
   const copyShoppingList = async () => {
-    const lines = items.map(
-      (i) =>
-        `${i.ticked ? "✓" : "•"} ${i.name}${i.pricePence != null ? ` — ${money(i.pricePence)}` : ""}${i.forDish ? ` (${i.forDish})` : ""}`,
-    );
+    const lines = items.map((i) => {
+      const partial = isPartial(i);
+      const marker = i.ticked ? "✓" : partial ? "◐" : "•";
+      const have =
+        partial && i.qty != null
+          ? ` — have ${qtyLabel(i.haveQty, i.unit)} of ${qtyLabel(i.qty, i.unit)}, ${qtyLabel(i.remainingQty ?? 0, i.unit)} to buy`
+          : "";
+      const price =
+        i.pricePence != null
+          ? partial
+            ? ` — ${money(remainingPence(i))} of ${money(i.pricePence)} still to buy`
+            : ` — ${money(i.pricePence)}`
+          : "";
+      return `${marker} ${i.name}${have}${price}${i.forDish ? ` (${i.forDish})` : ""}`;
+    });
     const ok = await copyText(
       `Shopping list\n${lines.join("\n")}\nStill to buy: ${money(totals.remaining)}`,
     );
@@ -466,6 +540,8 @@ export function App() {
                   </h2>
                   <p className="text-sm text-[var(--dim)]">
                     {items.length} items · {totals.tickedCount} ticked off
+                    {totals.partialCount > 0 &&
+                      ` · ${totals.partialCount} partly ticked`}
                     {totals.priced < items.length &&
                       ` · ${items.length - totals.priced} still waiting on an ASDA price`}
                   </p>
@@ -507,6 +583,9 @@ export function App() {
                       item={item}
                       onToggle={(ticked) =>
                         toggleItem.mutate({ id: item.id, ticked })
+                      }
+                      onSetHave={(haveQty) =>
+                        setHave.mutate({ id: item.id, haveQty })
                       }
                       onRemove={() => removeItem.mutate(item.id)}
                       onPrice={(pricePence) =>
@@ -815,6 +894,7 @@ export function App() {
 function ShoppingRow({
   item,
   onToggle,
+  onSetHave,
   onRemove,
   onPrice,
   onRequestCheck,
@@ -822,6 +902,7 @@ function ShoppingRow({
 }: {
   item: ShoppingItem;
   onToggle: (ticked: boolean) => void;
+  onSetHave: (haveQty: number) => void;
   onRemove: () => void;
   onPrice: (pricePence: number | null) => void;
   onRequestCheck: () => void;
@@ -830,6 +911,9 @@ function ShoppingRow({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [priceError, setPriceError] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [haveDraft, setHaveDraft] = useState("");
+  const [haveError, setHaveError] = useState("");
 
   const savePrice = () => {
     const p = draft.trim().replace(/^£/, "");
@@ -848,13 +932,54 @@ function ShoppingRow({
     setEditing(false);
   };
 
+  const partial = isPartial(item);
+  const counted = item.qty != null && item.qty > 0;
+
+  const openAsk = () => {
+    setHaveDraft(item.haveQty > 0 ? String(item.haveQty) : "");
+    setHaveError("");
+    setAsking(true);
+  };
+
+  const saveHave = () => {
+    if (item.qty == null) return;
+    const val = Number.parseFloat(haveDraft.trim());
+    if (haveDraft.trim() === "" || Number.isNaN(val) || val < 0) {
+      setHaveError(
+        `Enter how many you have, from 0 to ${qtyLabel(item.qty, item.unit)}.`,
+      );
+      return;
+    }
+    if (val > item.qty) {
+      setHaveError(
+        `That's more than the ${qtyLabel(item.qty, item.unit)} on the list.`,
+      );
+      return;
+    }
+    setHaveError("");
+    onSetHave(val);
+    setAsking(false);
+  };
+
   return (
     <li className="flex items-start gap-3 py-2.5">
       <input
         type="checkbox"
         checked={item.ticked}
-        onChange={(e) => onToggle(e.target.checked)}
-        aria-label={`Tick off ${item.name}`}
+        ref={(el) => {
+          if (el) el.indeterminate = partial;
+        }}
+        onChange={(e) => {
+          // A counted line asks how many he already has instead of
+          // ticking the whole line off in one tap.
+          if (counted && e.target.checked) openAsk();
+          else onToggle(e.target.checked);
+        }}
+        aria-label={
+          counted
+            ? `Tick off ${item.name} — asks how many you already have`
+            : `Tick off ${item.name}`
+        }
         className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
       />
       <div className="min-w-0 flex-1">
@@ -867,6 +992,73 @@ function ShoppingRow({
         >
           {item.name}
         </p>
+        {partial && item.qty != null && (
+          <p className="text-sm font-medium text-[var(--gold)]">
+            You have {qtyLabel(item.haveQty, item.unit)} of{" "}
+            {qtyLabel(item.qty, item.unit)} —{" "}
+            {qtyLabel(item.remainingQty ?? 0, item.unit)} still to buy
+            {item.pricePence != null &&
+              ` · ${money(remainingPence(item))} of ${money(item.pricePence)} left to pay`}
+          </p>
+        )}
+        {counted && !asking && (
+          <button
+            type="button"
+            onClick={openAsk}
+            aria-label={`Set how many of ${item.name} you already have`}
+            className="mt-0.5 rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+          >
+            {item.haveQty > 0 ? "Change how many you have" : "Have some already?"}
+          </button>
+        )}
+        {asking && item.qty != null && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <label
+              htmlFor={`have-${item.id}`}
+              className="text-sm font-medium"
+            >
+              How many do you already have? (of{" "}
+              {qtyLabel(item.qty, item.unit)})
+            </label>
+            <input
+              id={`have-${item.id}`}
+              {...FIELDS.setItemHaveQty.haveQty}
+              inputMode="decimal"
+              value={haveDraft}
+              onChange={(e) => setHaveDraft(e.target.value)}
+              placeholder="0"
+              className="w-20 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+            />
+            <button
+              type="button"
+              onClick={saveHave}
+              className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-white"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSetHave(item.qty ?? 0);
+                setAsking(false);
+              }}
+              className="rounded-full bg-[var(--accent-soft)] px-3 py-1.5 text-sm font-medium text-[var(--accent)]"
+            >
+              I have all of it
+            </button>
+            <button
+              type="button"
+              aria-label="Cancel setting how many you have"
+              onClick={() => setAsking(false)}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        {haveError && (
+          <p className="text-sm text-[var(--accent)]">{haveError}</p>
+        )}
         {item.forDish && (
           <p className="text-sm text-[var(--dim)]">for {item.forDish}</p>
         )}

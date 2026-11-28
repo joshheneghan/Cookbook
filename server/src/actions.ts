@@ -11,6 +11,28 @@
 // top banner (meta week_cost_*), and requestPriceCheck flags a single item
 // and spawns a background task that re-checks it at ASDA and writes the new
 // price back through setItemPrices.
+//
+// Summing: rebuildShoppingFromWeek parses each ingredient line into a
+// quantity, a canonical unit and a base item (parseIngredient), so the
+// same item arriving from several dishes is added together into one line
+// ("1 onion" + "2 onions" -> "3 onions", "400 g chopped tomatoes" +
+// "400 g tin of chopped tomatoes" -> "800 g chopped tomatoes") instead of
+// one line per dish. The rebuild merges into the list as it stands —
+// manual lines included: an existing line for an item absorbs the recipe
+// rows for that item rather than the rows being recreated beside it.
+// Wording variants canonicalise to one item: size words drop out ("2
+// large onions" is onions), "extra virgin olive oil" is olive oil, and
+// stock is stock whatever flavour the recipe names ("chicken or
+// vegetable broth" and "pork or chicken stock" are the same line).
+//
+// Partial ticks: a counted line carries qty/unit (its total amount) and
+// haveQty (how much Josh already has — set by setItemHaveQty when he
+// ticks and says how many). ticked means "fully have it". When a recipe
+// is added and more of an item lands on a line, the amount already had
+// stays exactly as it was and only the new amount is still to buy, so
+// the line drops back to partly ticked. The still-to-buy money for a
+// partly ticked line is its price scaled by the fraction still to buy
+// (the price covers the whole line as listed at ASDA).
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { asc, eq } from "drizzle-orm";
@@ -58,6 +80,10 @@ const shoppingItemOut = z.object({
   priceCheckedAt: z.string().nullable(),
   priceCheckPending: z.boolean(),
   ticked: z.boolean(),
+  qty: z.number().nullable(),
+  unit: z.string(),
+  haveQty: z.number(),
+  remainingQty: z.number().nullable(),
   manual: z.boolean(),
 });
 
@@ -100,6 +126,386 @@ function normaliseName(name: string): string {
     .replace(/^[\d\s/.,-]+\s+/, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// --- Ingredient quantity parsing --------------------------------------
+// Ingredient lines are free text ("1 onion, diced", "2 onions",
+// "1/2 tsp paprika", "400 g tin of chopped tomatoes", "5 garlic cloves,
+// minced", "2 cloves garlic"). parseIngredient reads a quantity, a
+// canonical unit and a base item out of a line so lines for the same item
+// in the same unit family can be summed into one shopping-list line.
+// Canonical units: weights in g (kg x 1000), volumes in ml (l x 1000),
+// spoons in tsp (tbsp x 3, shown back as tbsp when the total divides by
+// 3), counts either plain ("") or in a container unit (clove, tin, pack,
+// handful, pinch, sprig, sheet, block, bunch, cup, cm).
+
+const UNICODE_FRACTIONS: Record<string, number> = {
+  "¼": 0.25,
+  "½": 0.5,
+  "¾": 0.75,
+  "⅓": 1 / 3,
+  "⅔": 2 / 3,
+  "⅛": 0.125,
+  "⅜": 0.375,
+  "⅝": 0.625,
+  "⅞": 0.875,
+};
+
+function parseQuantityToken(token: string): number | null {
+  const t = token.trim();
+  const unicode = UNICODE_FRACTIONS[t];
+  if (unicode != null) return unicode;
+  const mixed = /^(\d+)\s+(\d+)\s*\/\s*(\d+)$/.exec(t);
+  if (mixed) {
+    const den = Number(mixed[3] ?? 0);
+    return den === 0
+      ? null
+      : Number(mixed[1] ?? 0) + Number(mixed[2] ?? 0) / den;
+  }
+  const frac = /^(\d+)\s*\/\s*(\d+)$/.exec(t);
+  if (frac) {
+    const den = Number(frac[2] ?? 0);
+    return den === 0 ? null : Number(frac[1] ?? 0) / den;
+  }
+  const range = /^(\d+(?:\.\d+)?)\s*(?:[-–]|\bto\b)\s*(\d+(?:\.\d+)?)$/.exec(t);
+  if (range) return Math.max(Number(range[1] ?? 0), Number(range[2] ?? 0));
+  const num = Number(t);
+  return t !== "" && !Number.isNaN(num) ? num : null;
+}
+
+const UNIT_ALIASES: [RegExp, string, number][] = [
+  [/^(?:kg|kilograms?)$/, "g", 1000],
+  [/^(?:g|grams?)$/, "g", 1],
+  [/^(?:l|litres?|liters?)$/, "ml", 1000],
+  [/^(?:ml|millilitres?|milliliters?)$/, "ml", 1],
+  [/^(?:tbsp|tablespoons?)$/, "tsp", 3],
+  [/^(?:tsp|teaspoons?)$/, "tsp", 1],
+  [/^cups?$/, "cup", 1],
+  [/^cloves?$/, "clove", 1],
+  [/^(?:tins?|cans?)$/, "tin", 1],
+  [/^(?:packs?|packets?)$/, "pack", 1],
+  [/^handfuls?$/, "handful", 1],
+  [/^pinch(?:es)?$/, "pinch", 1],
+  [/^sprigs?$/, "sprig", 1],
+  [/^sheets?$/, "sheet", 1],
+  [/^blocks?$/, "block", 1],
+  [/^bunch(?:es)?$/, "bunch", 1],
+  [/^cm$/, "cm", 1],
+  [/^whole$/, "", 1],
+];
+
+// Leading words that describe preparation, not the item itself, so
+// "minced garlic" and "garlic" land on the same line.
+const PREP_WORDS = new Set([
+  "minced",
+  "chopped",
+  "diced",
+  "grated",
+  "crushed",
+  "sliced",
+  "peeled",
+  "finely",
+]);
+
+function foldAccents(s: string): string {
+  return s.normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+function singularWord(word: string): string {
+  const w = word.toLowerCase();
+  if (w.length <= 2) return w;
+  if (w.endsWith("oes")) return w.slice(0, -2);
+  if (w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+  if (/(?:ches|shes|sses|xes|zes)$/.test(w)) return w.slice(0, -2);
+  if (w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("us"))
+    return w.slice(0, -1);
+  return w;
+}
+
+function pluralWord(word: string): string {
+  const w = word.toLowerCase();
+  if (/(?:tomato|potato)$/.test(w)) return `${w}es`;
+  if (/[^aeiou]y$/.test(w)) return `${w.slice(0, -1)}ies`;
+  if (/(?:s|x|z|ch|sh)$/.test(w)) return `${w}es`;
+  return `${w}s`;
+}
+
+// Drops leading prep words ("minced", "diced", ...) from an item's word
+// list. "Chopped tomatoes" is a product, not a prep note, so it stays.
+function stripPrepWords(words: string[]): string[] {
+  const out = [...words];
+  while (out.length > 1 && PREP_WORDS.has((out[0] ?? "").toLowerCase())) {
+    if (
+      (out[0] ?? "").toLowerCase() === "chopped" &&
+      (out[1] ?? "").toLowerCase().startsWith("tomato")
+    )
+      break;
+    out.shift();
+  }
+  return out;
+}
+
+// Words that describe size, not identity: "2 large onions" is onions.
+const SIZE_WORDS = new Set(["large", "small", "medium", "big"]);
+
+// Qualifiers that do not change what a stock is: "chicken or vegetable
+// broth", "pork or chicken stock" and plain "chicken stock" are all the
+// same shopping item.
+const STOCK_QUALIFIERS = new Set([
+  "chicken",
+  "pork",
+  "beef",
+  "vegetable",
+  "veg",
+  "or",
+  "and",
+]);
+
+// Canonical form of an item's word list, shared by the grouping key and
+// the display name so differently worded lines for the same thing land
+// on one shopping-list line: size words drop out, "extra virgin olive
+// oil" is olive oil, and a stock or broth with only flavour qualifiers
+// beside it is just "stock".
+function canonicalWords(words: string[]): string[] {
+  const sized = words.filter((w) => !SIZE_WORDS.has(w.toLowerCase()));
+  const unqualified = sized.filter(
+    (w) => !STOCK_QUALIFIERS.has(w.toLowerCase()),
+  );
+  if (
+    unqualified.length === 1 &&
+    ["stock", "broth"].includes((unqualified[0] ?? "").toLowerCase())
+  )
+    return ["stock"];
+  const lower = sized.map((w) => w.toLowerCase());
+  if (lower.includes("olive") && lower.includes("oil")) {
+    return sized.filter((w) => !["extra", "virgin"].includes(w.toLowerCase()));
+  }
+  return sized;
+}
+
+function itemKeyOf(item: string): string {
+  const words = canonicalWords(
+    stripPrepWords(
+      foldAccents(item.toLowerCase())
+        .replace(/[^a-z0-9\s'-]/g, " ")
+        .split(/\s+/)
+        .filter(Boolean),
+    ),
+  );
+  const last = words.length - 1;
+  if (last >= 0) words[last] = singularWord(words[last] ?? "");
+  return words.join(" ");
+}
+
+function displayItemOf(item: string): string {
+  const words = canonicalWords(
+    stripPrepWords(item.trim().split(/\s+/).filter(Boolean)),
+  );
+  const last = words.length - 1;
+  if (last >= 0) {
+    const word = words[last] ?? "";
+    // Singularise for display only when the word is written lowercase
+    // (the usual case in the saved recipes); capitalised words are left
+    // exactly as written.
+    if (word === word.toLowerCase()) words[last] = singularWord(word);
+  }
+  return words.join(" ");
+}
+
+function pluraliseItem(item: string, qty: number): string {
+  if (qty === 1) return item;
+  const words = item.split(/\s+/);
+  const last = words.length - 1;
+  if (last < 0) return item;
+  const word = words[last] ?? "";
+  if (word === word.toLowerCase()) words[last] = pluralWord(word);
+  return words.join(" ");
+}
+
+function fmtQty(n: number): string {
+  const rounded = Math.round(n * 100) / 100;
+  if (Number.isInteger(rounded)) return String(rounded);
+  const whole = Math.floor(rounded);
+  const frac = rounded - whole;
+  const glyphs: [number, string][] = [
+    [0.25, "¼"],
+    [0.5, "½"],
+    [0.75, "¾"],
+    [1 / 3, "⅓"],
+    [2 / 3, "⅔"],
+  ];
+  for (const [value, glyph] of glyphs) {
+    if (Math.abs(frac - value) < 0.02)
+      return whole > 0 ? `${whole}${glyph}` : glyph;
+  }
+  return String(Math.round(rounded * 10) / 10);
+}
+
+type ParsedIngredient = {
+  // Lines share a key when they are the same item in the same unit
+  // family; the prefix keeps quantified lines apart from quantity-less
+  // ones, whose amounts cannot honestly be added.
+  key: string;
+  itemKey: string;
+  item: string;
+  qty: number | null;
+  unit: string;
+  fallbackName: string;
+};
+
+function parseIngredient(raw: string): ParsedIngredient {
+  const trimmed = raw.trim();
+  const noQty = (head: string): ParsedIngredient => ({
+    key: `none|${itemKeyOf(head)}`,
+    itemKey: itemKeyOf(head),
+    item: head,
+    qty: null,
+    unit: "",
+    fallbackName: head,
+  });
+  const rawFallback: ParsedIngredient = {
+    key: `raw|${normaliseName(trimmed)}`,
+    itemKey: normaliseName(trimmed),
+    item: trimmed,
+    qty: null,
+    unit: "",
+    fallbackName: trimmed,
+  };
+  const head = (
+    trimmed
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(",")[0] ?? ""
+  ).trim();
+  if (!head) return rawFallback;
+
+  const qtyMatch =
+    /^(\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d+(?:\.\d+)?\s*(?:[-–]|\bto\b)\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?|[¼½¾⅓⅔⅛⅜⅝⅞])\s*/.exec(
+      head,
+    );
+  if (!qtyMatch) return noQty(head);
+  const qty0 = parseQuantityToken(qtyMatch[1] ?? "");
+  if (qty0 == null) return noQty(head);
+  let rest = head.slice(qtyMatch[0].length).trim();
+  rest = rest.replace(/^x\s+/i, ""); // "4 x white pitta breads"
+  rest = rest.replace(/^(?:heaping|heaped|level|rounded)\s+/i, "");
+
+  let unit = "";
+  let factor = 1;
+  const unitMatch = /^([a-z]+)\b\s*/i.exec(rest);
+  if (unitMatch) {
+    const word = (unitMatch[1] ?? "").toLowerCase();
+    for (const [re, canonical, f] of UNIT_ALIASES) {
+      if (re.test(word)) {
+        unit = canonical;
+        factor = f;
+        rest = rest.slice(unitMatch[0].length).trim();
+        break;
+      }
+    }
+  }
+  // "2 x 400g cans chopped tomatoes": a pack size and a container word
+  // sit between the quantity and the item — the line counts containers
+  // of the item, so the container becomes the unit.
+  if (unit === "") {
+    const packMatch =
+      /^\d+(?:\.\d+)?\s*(?:g|kg|ml|l)\s+(tins?|cans?|packs?|packets?|jars?|bottles?)\s+(?:of\s+)?(.+)$/i.exec(
+        rest,
+      );
+    if (packMatch) {
+      const container = (packMatch[1] ?? "").toLowerCase();
+      unit =
+        container.startsWith("tin") || container.startsWith("can")
+          ? "tin"
+          : container.startsWith("pack")
+            ? "pack"
+            : container.startsWith("jar")
+              ? "jar"
+              : "bottle";
+      rest = (packMatch[2] ?? "").trim();
+    }
+  }
+  // "400 g tin of chopped tomatoes": after a weight or volume, a
+  // container word is packaging, not part of the item.
+  if (unit === "g" || unit === "ml") {
+    rest = rest.replace(/^(?:tin|can|pack|packet|jar|bottle)s?\s+of\s+/i, "");
+  }
+  rest = rest.replace(/^of\s+/i, "").trim();
+  if (!rest) return rawFallback;
+
+  // "5 garlic cloves": the unit trails the item.
+  if (unit === "") {
+    const trail = /^(.*?)\s+cloves?$/i.exec(rest);
+    if (trail && /garlic/i.test(trail[1] ?? "")) {
+      unit = "clove";
+      rest = (trail[1] ?? rest).trim();
+    }
+  }
+  const itemKey = itemKeyOf(rest);
+  if (!itemKey) return rawFallback;
+  return {
+    key: `qty|${itemKey}|${unit}`,
+    itemKey,
+    item: displayItemOf(rest),
+    qty: qty0 * factor,
+    unit,
+    fallbackName: trimmed,
+  };
+}
+
+// The single line a summed group is shown as: "3 onions",
+// "800 g chopped tomatoes", "2 tbsp olive oil", "3 tins chopped
+// tomatoes". Quantity-less groups keep their first line as written.
+function combinedName(g: {
+  item: string;
+  unit: string;
+  qty: number | null;
+  fallbackName: string;
+}): string {
+  if (g.qty == null) return g.fallbackName;
+  const q = fmtQty(g.qty);
+  switch (g.unit) {
+    case "":
+      return `${q} ${pluraliseItem(g.item, g.qty)}`;
+    case "g":
+      return `${q} g ${g.item}`;
+    case "ml":
+      return `${q} ml ${g.item}`;
+    case "cm":
+      return `${q} cm ${g.item}`;
+    case "tsp": {
+      const tbsp = g.qty / 3;
+      if (Math.abs(tbsp - Math.round(tbsp)) < 1e-9)
+        return `${fmtQty(Math.round(tbsp))} tbsp ${g.item}`;
+      return `${q} tsp ${g.item}`;
+    }
+    default: {
+      const unitLabel =
+        g.qty === 1 ? g.unit : pluralWord(g.unit);
+      return `${q} ${unitLabel} ${g.item}`;
+    }
+  }
+}
+
+// The share of a line's price that is still to buy. A fully ticked line
+// costs nothing more; an unticked line costs its full price; a partly
+// ticked counted line costs the fraction of the line still to buy (the
+// stored price is for the whole line as listed). Unpriced lines and
+// quantity-less lines never scale — no amount is invented for them.
+function remainingPenceOf(item: {
+  pricePence: number | null;
+  ticked: number;
+  qty: number | null;
+  haveQty: number;
+}): number {
+  if (item.pricePence == null) return 0;
+  if (item.ticked === 1) return 0;
+  if (item.qty != null && item.qty > 0 && item.haveQty > 0) {
+    const fraction = Math.min(item.haveQty, item.qty) / item.qty;
+    return Math.round(item.pricePence * (1 - fraction));
+  }
+  return item.pricePence;
 }
 
 async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
@@ -209,14 +615,38 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       priceCheckedAt: i.priceCheckedAt ? i.priceCheckedAt.toISOString() : null,
       priceCheckPending: i.priceCheckRequestedAt != null,
       ticked: i.ticked === 1,
+      qty: i.qty,
+      unit: i.unit,
+      haveQty: i.haveQty,
+      remainingQty:
+        i.qty != null ? Math.max(0, i.qty - Math.min(i.haveQty, i.qty)) : null,
       manual: i.manual === 1,
     })),
   };
 }
 
-// Rebuild the non-manual shopping items from the current week plan's
-// ingredients, preserving ticks and prices of items that survive (matched
-// by normalised name), then renumber sort order.
+// Rebuild the shopping list from the current week plan's ingredients,
+// summing the same item across dishes into one line with its quantities
+// added together (see parseIngredient). The rebuild merges into the
+// list as it stands — manual lines included — rather than deleting the
+// auto rows and recreating them beside whatever is already there: an
+// existing line whose parsed key matches a wanted group IS that group's
+// line, so a manual grouped line absorbs the recipe rows it covers and
+// keeps its own name, price, detail and price-check state, and several
+// existing lines for one group collapse onto a single survivor (a
+// manual line wins, then a priced line, then the oldest). The amount
+// already had carries over unchanged: each merged line contributes the
+// haveQty recorded against it (a fully ticked counted line counts as
+// its whole old total), the merged total is the group's new quantity,
+// and the survivor is fully ticked only if what he already has covers
+// the new total — so adding a recipe that needs more of an item drops
+// the line back to partly ticked, with only the new amount still to
+// buy. A manual survivor's own written amount is a floor for the merged
+// total, so his grouped line never shrinks below what it says. Only
+// groups with no line yet are inserted; auto rows no planned recipe
+// needs any more are removed; manual extras no recipe covers are left
+// untouched (their stored qty is refreshed from their name when it
+// parses, so a counted manual line can be partly ticked too).
 async function rebuildShoppingFromWeek(ctx: Ctx): Promise<void> {
   const db = ctx.db<typeof schema>();
   const [weekRows, recipeRows, itemRows] = await Promise.all([
@@ -226,11 +656,17 @@ async function rebuildShoppingFromWeek(ctx: Ctx): Promise<void> {
   ]);
   const byId = new Map(recipeRows.map((r) => [r.id, r]));
   const byTitle = new Map(recipeRows.map((r) => [r.title.toLowerCase(), r]));
-  const existingByKey = new Map(
-    itemRows.filter((i) => i.manual === 0).map((i) => [normaliseName(i.name), i]),
-  );
 
-  const wanted = new Map<string, { name: string; dishes: Set<string> }>();
+  type Group = {
+    itemKey: string;
+    item: string;
+    unit: string;
+    qty: number | null;
+    fallbackName: string;
+    dishes: Set<string>;
+  };
+  const quantified = new Map<string, Group>();
+  const quantityLess = new Map<string, Group>();
   for (const meal of weekRows) {
     const recipe =
       (meal.recipeId != null ? byId.get(meal.recipeId) : undefined) ??
@@ -239,32 +675,201 @@ async function rebuildShoppingFromWeek(ctx: Ctx): Promise<void> {
     for (const raw of parseList(recipe.ingredients)) {
       const name = raw.trim();
       if (!name) continue;
-      const key = normaliseName(name);
-      const entry = wanted.get(key) ?? { name, dishes: new Set<string>() };
+      const parsed = parseIngredient(name);
+      const map = parsed.qty != null ? quantified : quantityLess;
+      const entry = map.get(parsed.key) ?? {
+        itemKey: parsed.itemKey,
+        item: parsed.item,
+        unit: parsed.unit,
+        qty: null,
+        fallbackName: parsed.fallbackName,
+        dishes: new Set<string>(),
+      };
+      if (parsed.qty != null) entry.qty = (entry.qty ?? 0) + parsed.qty;
       entry.dishes.add(recipe.title);
+      map.set(parsed.key, entry);
+    }
+  }
+  // A quantity-less mention of an item that is also bought in a measured
+  // amount ("Extra virgin olive oil, for sautéing" alongside "1 tbsp
+  // olive oil") folds into the measured line instead of standing as a
+  // second line for the same thing.
+  const wanted = new Map<string, Group>(quantified);
+  for (const [key, entry] of quantityLess) {
+    const target = [...quantified.values()].find(
+      (g) => g.itemKey === entry.itemKey,
+    );
+    if (target) {
+      for (const d of entry.dishes) target.dishes.add(d);
+    } else {
       wanted.set(key, entry);
     }
   }
 
-  const statements: BatchItem<"sqlite">[] = [
-    db.delete(schema.shoppingItems).where(eq(schema.shoppingItems.manual, 0)),
-  ];
-  let order = 0;
-  for (const [key, entry] of wanted) {
-    const prev = existingByKey.get(key);
-    statements.push(
-      db.insert(schema.shoppingItems).values({
-        name: entry.name,
-        forDish: [...entry.dishes].join(", "),
-        detail: prev?.detail ?? "",
-        pantry: prev?.pantry ?? 0,
-        pricePence: prev?.pricePence ?? null,
-        priceCheckedAt: prev?.priceCheckedAt ?? null,
-        ticked: prev?.ticked ?? 0,
-        manual: 0,
-        sortOrder: order++,
-      }),
+  type ItemRow = (typeof itemRows)[number];
+  type Existing = { row: ItemRow; parsed: ParsedIngredient; claimed: boolean };
+  const existing: Existing[] = itemRows.map((row) => ({
+    row,
+    parsed: parseIngredient(row.name),
+    claimed: false,
+  }));
+
+  const statements: BatchItem<"sqlite">[] = [];
+  let insertOrder =
+    itemRows.reduce((max, r) => Math.max(max, r.sortOrder), 0) + 1;
+
+  for (const [key, group] of wanted) {
+    const noneKey = `none|${group.itemKey}`;
+    const claimants = existing.filter(
+      (e) =>
+        !e.claimed &&
+        (e.parsed.key === key ||
+          (group.qty != null && e.parsed.key === noneKey)),
     );
+    if (claimants.length === 0) {
+      statements.push(
+        db.insert(schema.shoppingItems).values({
+          name: combinedName(group),
+          forDish: [...group.dishes].join(", "),
+          detail: "",
+          pantry: 0,
+          pricePence: null,
+          priceCheckedAt: null,
+          ticked: 0,
+          qty: group.qty,
+          unit: group.unit,
+          haveQty: 0,
+          manual: 0,
+          sortOrder: insertOrder++,
+        }),
+      );
+      continue;
+    }
+    for (const c of claimants) c.claimed = true;
+    // The survivor keeps the line's identity: an exact key match wins
+    // over a quantity-less fold-in, then a manual line over an auto one
+    // (it is the grouped line already on the list), then a priced line
+    // over an unpriced one, then the oldest.
+    const ranked = [...claimants].sort(
+      (a, b) =>
+        Number(b.parsed.key === key) - Number(a.parsed.key === key) ||
+        b.row.manual - a.row.manual ||
+        Number(b.row.pricePence != null) - Number(a.row.pricePence != null) ||
+        a.row.id - b.row.id,
+    );
+    const survivor = ranked[0];
+    if (!survivor) continue;
+    const priced =
+      survivor.row.pricePence != null
+        ? survivor
+        : claimants.find((c) => c.row.pricePence != null);
+    const dishes = new Set<string>(
+      survivor.row.forDish
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    for (const d of group.dishes) dishes.add(d);
+    // The line's total after the merge. A manual survivor's own written
+    // amount is a floor: his grouped line may cover more than the
+    // recipes' parsed total (a quantity-less "Chopped tomatoes (tins)"
+    // for a sauce, counted in his "3 x 400g cans" line), and the merge
+    // must not silently shrink his line below what it says.
+    const effectiveQty =
+      group.qty != null
+        ? survivor.row.manual === 1 &&
+          survivor.parsed.unit === group.unit &&
+          survivor.parsed.qty != null
+          ? Math.max(group.qty, survivor.parsed.qty)
+          : group.qty
+        : null;
+    // The amount already had, carried across the merge unchanged: a
+    // claimant contributes its recorded haveQty, except a fully ticked
+    // counted line whose haveQty was never recorded (it predates
+    // partial ticks) counts as the whole amount it stood for.
+    const haveOf = (c: (typeof claimants)[number]): number => {
+      if (c.row.haveQty > 0) return c.row.haveQty;
+      if (c.row.ticked === 1) return c.parsed.qty ?? c.row.qty ?? 0;
+      return 0;
+    };
+    const mergedHave =
+      effectiveQty != null
+        ? Math.min(
+            effectiveQty,
+            claimants.reduce((sum, c) => sum + haveOf(c), 0),
+          )
+        : 0;
+    statements.push(
+      db
+        .update(schema.shoppingItems)
+        .set({
+          // A manual line keeps the name it was grouped under; an auto
+          // line is renamed to the summed total.
+          name:
+            survivor.row.manual === 1 ? survivor.row.name : combinedName(group),
+          forDish: [...dishes].join(", "),
+          detail: survivor.row.detail || priced?.row.detail || "",
+          pantry:
+            survivor.row.pricePence != null || !priced
+              ? survivor.row.pantry
+              : priced.row.pantry,
+          pricePence:
+            survivor.row.pricePence ?? priced?.row.pricePence ?? null,
+          priceCheckedAt:
+            survivor.row.pricePence != null || !priced
+              ? survivor.row.priceCheckedAt
+              : priced.row.priceCheckedAt,
+          priceCheckRequestedAt:
+            survivor.row.priceCheckRequestedAt ??
+            claimants.find((c) => c.row.priceCheckRequestedAt != null)?.row
+              .priceCheckRequestedAt ??
+            null,
+          qty: effectiveQty,
+          unit: group.unit,
+          haveQty: mergedHave,
+          // Fully ticked only when what he already has covers the whole
+          // (possibly grown) total; a quantity-less line keeps the old
+          // any-ticked rule, as it has no amounts to compare.
+          ticked:
+            effectiveQty != null
+              ? mergedHave >= effectiveQty
+                ? 1
+                : 0
+              : claimants.some((c) => c.row.ticked === 1)
+                ? 1
+                : 0,
+        })
+        .where(eq(schema.shoppingItems.id, survivor.row.id)),
+    );
+    for (const c of claimants) {
+      if (c === survivor) continue;
+      statements.push(
+        db
+          .delete(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, c.row.id)),
+      );
+    }
+  }
+  // Auto rows no planned recipe needs any more go; manual extras stay.
+  for (const e of existing) {
+    if (!e.claimed && e.row.manual === 0) {
+      statements.push(
+        db
+          .delete(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, e.row.id)),
+      );
+    }
+    // An untouched manual extra whose amount was never recorded (it
+    // predates partial ticks) picks its qty/unit up from its own name,
+    // so it can be partly ticked like any other counted line.
+    if (!e.claimed && e.row.manual === 1 && e.row.qty == null && e.parsed.qty != null) {
+      statements.push(
+        db
+          .update(schema.shoppingItems)
+          .set({ qty: e.parsed.qty, unit: e.parsed.unit })
+          .where(eq(schema.shoppingItems.id, e.row.id)),
+      );
+    }
   }
   const [first, ...rest] = statements;
   if (first) await db.batch([first, ...rest]);
@@ -500,7 +1105,10 @@ export const Actions = {
       const itemRows = await db.select().from(schema.shoppingItems);
       const priceStatements: BatchItem<"sqlite">[] = [];
       for (const item of itemRows) {
-        const seed = SEED_PRICES[normaliseName(item.name)];
+        const seed =
+          SEED_PRICES[normaliseName(item.name)] ??
+          SEED_PRICES[parseIngredient(item.name).itemKey] ??
+          SEED_PRICES[item.name.toLowerCase()];
         if (!seed) continue;
         priceStatements.push(
           db
@@ -535,15 +1143,65 @@ export const Actions = {
     },
   }),
 
+  regroupShoppingList: defineAction({
+    description: "Rebuilds the shopping list from the current week plan, summing duplicate ingredients into single lines with their quantities added together (1 onion + 2 onions becomes 3 onions). The rebuild merges into the existing list, manual lines included — a manual grouped line absorbs the recipe rows it covers instead of the rows being recreated beside it — and wording variants of one item (large onions, extra virgin olive oil, chicken broth vs pork stock) land on one line. ASDA prices and price-check state are preserved, and so is the amount already had on each line: if the merged total has grown past it, the line drops back to partly ticked with only the new amount still to buy. Runs whenever the week plan changes; this action applies the same regrouping to the list as it stands now.",
+    request: z.object({}),
+    response: okResponse,
+    async handler(ctx): Promise<OkResponse> {
+      await rebuildShoppingFromWeek(ctx);
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
   toggleShoppingItem: defineAction({
-    description: "Ticks or unticks one shopping list item; the still-to-buy total updates from the returned state.",
+    description: "Ticks or unticks one shopping list item in full: ticking records that he already has the line's whole amount, unticking clears the amount he has back to none. The still-to-buy total updates from the returned state.",
     request: z.object({ id: z.number().int().positive(), ticked: z.boolean() }),
     response: okResponse,
     async handler(ctx, args): Promise<OkResponse> {
       const db = ctx.db<typeof schema>();
+      const row = (
+        await db
+          .select()
+          .from(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, args.id))
+      )[0];
       await db
         .update(schema.shoppingItems)
-        .set({ ticked: args.ticked ? 1 : 0 })
+        .set({
+          ticked: args.ticked ? 1 : 0,
+          haveQty: args.ticked ? (row?.qty ?? row?.haveQty ?? 0) : 0,
+        })
+        .where(eq(schema.shoppingItems.id, args.id));
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
+  setItemHaveQty: defineAction({
+    description: "Records how much of a counted shopping list item Josh already has (in the item's own unit — e.g. 3 of the 5 onions). The line is fully ticked when the amount he has covers the whole line; otherwise it stays partly ticked and only the rest counts towards the still-to-buy total. The amount is clamped to the line's total.",
+    request: z.object({
+      id: z.number().int().positive(),
+      haveQty: z.number().min(0).max(1000000),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      const row = (
+        await db
+          .select()
+          .from(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, args.id))
+      )[0];
+      if (!row) throw new Error("setItemHaveQty: item not found");
+      const have =
+        row.qty != null ? Math.min(args.haveQty, row.qty) : args.haveQty;
+      await db
+        .update(schema.shoppingItems)
+        .set({
+          haveQty: have,
+          ticked: row.qty != null && have >= row.qty ? 1 : 0,
+        })
         .where(eq(schema.shoppingItems.id, args.id));
       ctx.invalidateQueries();
       return OK;
@@ -669,7 +1327,7 @@ export const Actions = {
   }),
 
   refreshWeekCost: defineAction({
-    description: "Takes the price-refresh snapshot for the top banner: stores the sum of the priced items still to buy (unticked) as the week's dinner cost, so Josh can tick off what he already has and then refresh the headline figure. Returns the refreshed cost and when it was taken.",
+    description: "Takes the price-refresh snapshot for the top banner: stores the still-to-buy cost of the priced items (a partly ticked line counts only the share still to buy) as the week's dinner cost, so Josh can tick off what he already has and then refresh the headline figure. Returns the refreshed cost and when it was taken.",
     request: z.object({}),
     response: z.object({
       weekCostPence: z.number(),
@@ -678,8 +1336,7 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const items = await db.select().from(schema.shoppingItems);
-      const stillToBuy = items.filter((i) => i.ticked === 0 && i.pricePence != null);
-      const total = stillToBuy.reduce((sum, i) => sum + (i.pricePence ?? 0), 0);
+      const total = items.reduce((sum, i) => sum + remainingPenceOf(i), 0);
       // Fingerprint: every priced item's id (see loadCookbook) — ticking
       // never changes it, so the snapshot survives ticks until refreshed.
       const ids = items
@@ -748,12 +1405,12 @@ export const Actions = {
   }),
 
   untickAll: defineAction({
-    description: "Unticks every shopping list item, e.g. at the start of a new shop.",
+    description: "Unticks every shopping list item and clears every recorded already-have amount, e.g. at the start of a new shop.",
     request: z.object({}),
     response: okResponse,
     async handler(ctx): Promise<OkResponse> {
       const db = ctx.db<typeof schema>();
-      await db.update(schema.shoppingItems).set({ ticked: 0 });
+      await db.update(schema.shoppingItems).set({ ticked: 0, haveQty: 0 });
       ctx.invalidateQueries();
       return OK;
     },

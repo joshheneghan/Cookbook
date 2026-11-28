@@ -9,13 +9,17 @@
 // shoppingItems: the tick-off shopping list. pricePence is null until a real
 // ASDA price is supplied (weekly price check or a manual edit); unpriced
 // items are excluded from totals. ticked persists across devices.
-// priceCheckedAt is when the item's ASDA price was last set by a price
-// check; priceCheckRequestedAt is set when Josh taps the per-item refresh
-// button and cleared when the fresh price lands.
+// Partial ticks: qty/unit are the line's total amount in canonical units
+// (null qty = the line carries no countable amount); haveQty is how much
+// of it Josh already has. ticked means "fully have it" — for a counted
+// line that is haveQty >= qty. priceCheckedAt is when the item's ASDA
+// price was last set by a price check; priceCheckRequestedAt is set when
+// Josh taps the per-item refresh button and cleared when the fresh price
+// lands.
 // meta: small key/value state (current week_of, the stored week total, and
 // the last refreshed "what this week will actually cost" snapshot).
 
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const recipes = sqliteTable("recipes", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -55,6 +59,9 @@ export const shoppingItems = sqliteTable("shopping_items", {
     mode: "timestamp_ms",
   }),
   ticked: integer("ticked").notNull().default(0),
+  qty: real("qty"),
+  unit: text("unit").notNull().default(""),
+  haveQty: real("have_qty").notNull().default(0),
   manual: integer("manual").notNull().default(0),
   sortOrder: integer("sort_order").notNull().default(0),
 });
