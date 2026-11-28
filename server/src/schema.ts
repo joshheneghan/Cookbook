@@ -71,7 +71,8 @@ export const shoppingItems = sqliteTable("shopping_items", {
 // item share a row). status "have" = believed in the cupboard, "used_up"
 // = believed gone. source records how the belief arose: "cupboard-remove"
 // (he removed the line via "Remove already in cupboard"), "ticked-off"
-// (ticked off the list, or an already-have amount recorded), "bought"
+// (ticked off the list), "have-some" (an already-have amount recorded
+// via "Have some already?", on the list or in cupboard mode), "bought"
 // (came home in a finished shop), "manual" (he corrected it in the
 // cupboard section). note carries the latest inference in plain words
 // (e.g. a re-bought item's earlier lot taken as used up). These are

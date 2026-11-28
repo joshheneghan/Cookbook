@@ -37,8 +37,12 @@
 // Cupboard tracking: the cookbook keeps a running guess at what is in
 // Josh's cupboard (cupboard_items, keyed by parsed item). The evidence
 // is his own actions, nothing else: removing a line via "Remove already
-// in cupboard" records that he has it; ticking a line off (or recording
-// an already-have amount) records that he has it; a finished shop
+// in cupboard" records that he has it; ticking a line off records that
+// he has it; recording an already-have amount ("Have some already?")
+// moves that amount into the cupboard as its own evidence (source
+// "have-some") — and in cupboard mode he can move just some of a line
+// the same way, or all of it, which takes the line off the list; a
+// finished shop
 // records what he bought as now in the cupboard — and when he buys an
 // item again on a later day, the lot he had before is taken as used up,
 // which is the inference he asked for ("one week I click off pasta and
@@ -642,10 +646,12 @@ async function noteTickedOff(ctx: Ctx, row: ShoppingRow): Promise<void> {
   });
 }
 
-// An already-have amount recorded on a line: more than none means that
-// much is in the cupboard; setting it back to none is an explicit "I
-// haven't got any", so the item is taken as used up whatever the
-// earlier evidence was.
+// An already-have amount recorded on a line moves that amount into
+// the cupboard: more than none means that much is in the cupboard,
+// filed under its own source ("have-some") so the entry reads as
+// something he said he already had, not as a tick-off. Setting it back
+// to none is an explicit "I haven't got any", so the item is taken as
+// used up whatever the earlier evidence was.
 async function noteHaveQty(
   ctx: Ctx,
   row: ShoppingRow,
@@ -660,7 +666,7 @@ async function noteHaveQty(
       qty: have,
       unit: row.unit,
       status: "have",
-      source: "ticked-off",
+      source: "have-some",
       note: partial
         ? `You said you already had ${displayNameFor(identity.item, have, row.unit)} of the ${displayNameFor(identity.item, row.qty, row.unit)} on the list.`
         : "",
@@ -1434,7 +1440,7 @@ export const Actions = {
   }),
 
   setItemHaveQty: defineAction({
-    description: "Records how much of a counted shopping list item Josh already has (in the item's own unit — e.g. 3 of the 5 onions). The line is fully ticked when the amount he has covers the whole line; otherwise it stays partly ticked and only the rest counts towards the still-to-buy total. The amount is clamped to the line's total.",
+    description: "Records how much of a counted shopping list item Josh already has (in the item's own unit — e.g. 3 of the 5 onions), moving that amount into the cupboard tracker as something he already has (source \"have-some\"). The line is fully ticked when the amount he has covers the whole line; otherwise it stays partly ticked and only the rest counts towards the still-to-buy total. The amount is clamped to the line's total.",
     request: z.object({
       id: z.number().int().positive(),
       haveQty: z.number().min(0).max(1000000),
@@ -1540,6 +1546,58 @@ export const Actions = {
       if (first) await db.batch([first, ...rest]);
       ctx.invalidateQueries();
       return { removed: selected.length };
+    },
+  }),
+
+  moveSomeToCupboard: defineAction({
+    description: "The \"Have some already?\" option inside \"Remove already in cupboard\" mode: moves the amount of one counted line that Josh says he already has into the cupboard tracker. Less than the whole line: the amount is recorded on the line as already had (only the rest stays to buy) and in the cupboard with source \"have-some\". The whole line (or an uncounted line): the line comes off the list entirely and is recorded in the cupboard with source \"cupboard-remove\", exactly like selecting it for removal. The amount is clamped to the line's total.",
+    request: z.object({
+      id: z.number().int().positive(),
+      haveQty: z.number().min(0).max(1000000),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      const row = (
+        await db
+          .select()
+          .from(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, args.id))
+      )[0];
+      if (!row) throw new Error("moveSomeToCupboard: item not found");
+      const have =
+        row.qty != null ? Math.min(args.haveQty, row.qty) : args.haveQty;
+      if (row.qty == null || have >= row.qty) {
+        // He has all of it: the line moves to the cupboard whole, the
+        // same end state as selecting it in cupboard mode and tapping
+        // Remove.
+        const identity = cupboardIdentity(row);
+        const qty = row.qty ?? identity.qty;
+        const unit = row.qty != null ? row.unit : identity.unit;
+        await upsertCupboard(ctx, {
+          itemKey: identity.itemKey,
+          name: displayNameFor(identity.item, qty, unit),
+          qty,
+          unit,
+          status: "have",
+          source: "cupboard-remove",
+          note: "",
+        });
+        await db
+          .delete(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, row.id));
+        ctx.invalidateQueries();
+        return OK;
+      }
+      // He has some of it: that amount moves into the cupboard and the
+      // line stays for the rest, partly ticked.
+      await db
+        .update(schema.shoppingItems)
+        .set({ haveQty: have, ticked: 0 })
+        .where(eq(schema.shoppingItems.id, row.id));
+      await noteHaveQty(ctx, row, have);
+      ctx.invalidateQueries();
+      return OK;
     },
   }),
 

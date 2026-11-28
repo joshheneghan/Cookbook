@@ -80,6 +80,8 @@ function cupboardBasis(source: string): string {
   switch (source) {
     case "cupboard-remove":
       return "You removed it from the list as already in the cupboard";
+    case "have-some":
+      return "You said you already had some";
     case "ticked-off":
       return "Ticked off the shopping list";
     case "bought":
@@ -98,6 +100,8 @@ function cupboardHintText(hint: { source: string; updatedAt: string }): string {
       return `You bought this on ${day} — you may still have some in the cupboard.`;
     case "cupboard-remove":
       return `You marked this as in the cupboard on ${day}.`;
+    case "have-some":
+      return `You said on ${day} that you already had some of this — it may still be in the cupboard.`;
     case "manual":
       return `You marked this as in the cupboard on ${day}.`;
     default:
@@ -373,6 +377,15 @@ export function App() {
       setCupboardError("");
       invalidate();
     },
+    onError: (e) => setCupboardError(e.message),
+  });
+  // "Have some already?" inside cupboard mode: moves just that amount
+  // into the cupboard (the whole amount takes the line off the list)
+  // without leaving the mode.
+  const moveSome = useMutation({
+    mutationFn: async (v: { id: number; haveQty: number }) =>
+      await api.moveSomeToCupboard(v),
+    onSuccess: invalidate,
     onError: (e) => setCupboardError(e.message),
   });
   const setCupboard = useMutation({
@@ -661,6 +674,7 @@ export function App() {
       onOpenRecipe={(recipeId) => setSelectedId(recipeId)}
       onToggle={(ticked) => toggleItem.mutate({ id: item.id, ticked })}
       onSetHave={(haveQty) => setHave.mutate({ id: item.id, haveQty })}
+      onMoveSome={(haveQty) => moveSome.mutate({ id: item.id, haveQty })}
       onRemove={() => removeItem.mutate(item.id)}
       onPrice={(pricePence) => setPrice.mutate({ id: item.id, pricePence })}
       onEdit={(v) => updateItem.mutate({ id: item.id, ...v })}
@@ -941,10 +955,12 @@ export function App() {
                   <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
                     <p className="font-medium">Remove already in cupboard</p>
                     <p className="mt-1 text-sm text-[var(--dim)]">
-                      Tick everything you've already got in the cupboard, then
-                      tap Remove in the bar at the bottom of the screen —
-                      those items come off the list and are remembered as in
-                      the cupboard.
+                      Tap a line to select everything you've already got in
+                      the cupboard, then tap Remove in the bar at the bottom
+                      of the screen — those items come off the list and are
+                      remembered as in the cupboard. Only got some of a
+                      line? Use its "Have some already?" button and just
+                      that amount moves into the cupboard.
                     </p>
                     {cupboardError && (
                       <p className="mt-2 text-sm text-[var(--accent)]">
@@ -1591,6 +1607,7 @@ function ShoppingRow({
   onOpenRecipe,
   onToggle,
   onSetHave,
+  onMoveSome,
   onRemove,
   onPrice,
   onEdit,
@@ -1605,6 +1622,7 @@ function ShoppingRow({
   onOpenRecipe: (recipeId: number) => void;
   onToggle: (ticked: boolean) => void;
   onSetHave: (haveQty: number) => void;
+  onMoveSome: (haveQty: number) => void;
   onRemove: () => void;
   onPrice: (pricePence: number | null) => void;
   onEdit: (v: {
@@ -1725,15 +1743,37 @@ function ShoppingRow({
       return;
     }
     setHaveError("");
-    onSetHave(val);
+    // In cupboard mode the amount moves into the cupboard instead of
+    // just being noted on the line (all of it takes the line off the
+    // list); on the plain list it is recorded as already had, which
+    // also files it in the cupboard.
+    if (selectMode) onMoveSome(val);
+    else onSetHave(val);
     setAsking(false);
   };
 
   return (
     <li
+      onClick={
+        selectMode
+          ? (e) => {
+              // In cupboard mode, tapping anywhere on the line selects
+              // it — except on the line's own controls (the checkbox
+              // toggles itself; the "have some" prompt has its own
+              // buttons and inputs) and while the prompt is open.
+              if (asking) return;
+              const target = e.target as HTMLElement;
+              if (
+                target.closest("input, button, a, select, textarea, label")
+              )
+                return;
+              onSelectChange(!selected);
+            }
+          : undefined
+      }
       className={`flex items-start gap-3 py-2.5${
-        selectMode && selected ? " bg-[var(--accent-soft)]" : ""
-      }`}
+        selectMode ? " cursor-pointer" : ""
+      }${selectMode && selected ? " bg-[var(--accent-soft)]" : ""}`}
     >
       {selectMode ? (
         <input
@@ -1808,6 +1848,20 @@ function ShoppingRow({
           <p className="text-sm font-medium text-[var(--sage)]">
             {cupboardHintText(item.cupboardHint)}
           </p>
+        )}
+        {!asking && selectMode && counted && (
+          <div className="mt-0.5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={openAsk}
+              aria-label={`Set how many of ${item.name} you already have in the cupboard`}
+              className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+            >
+              {item.haveQty > 0
+                ? "Change how many you have"
+                : "Have some already?"}
+            </button>
+          </div>
         )}
         {!asking && !editingItem && !selectMode && (
           <div className="mt-0.5 flex flex-wrap gap-2">
@@ -1986,7 +2040,7 @@ function ShoppingRow({
             )}
           </div>
         )}
-        {asking && !selectMode && item.qty != null && (
+        {asking && item.qty != null && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <label
               htmlFor={`have-${item.id}`}
@@ -1995,6 +2049,12 @@ function ShoppingRow({
               How many do you already have? (of{" "}
               {qtyLabel(item.qty, item.unit)})
             </label>
+            {selectMode && (
+              <p className="w-full text-sm text-[var(--dim)]">
+                That amount moves into the cupboard — the rest stays on
+                the list.
+              </p>
+            )}
             <input
               id={`have-${item.id}`}
               {...FIELDS.setItemHaveQty.haveQty}
@@ -2014,7 +2074,9 @@ function ShoppingRow({
             <button
               type="button"
               onClick={() => {
-                onSetHave(item.qty ?? 0);
+                if (item.qty == null) return;
+                if (selectMode) onMoveSome(item.qty);
+                else onSetHave(item.qty);
                 setAsking(false);
               }}
               className="rounded-full bg-[var(--accent-soft)] px-3 py-1.5 text-sm font-medium text-[var(--accent)]"
