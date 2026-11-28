@@ -134,6 +134,137 @@ function isPartial(item: ShoppingItem): boolean {
   );
 }
 
+// Shopping list groups, in the order you'd walk a supermarket. Items are
+// sorted into a group by keyword matching on the ingredient name and the
+// ASDA product title; the groups are display-only — the stored list,
+// prices and ticks are untouched. Earlier groups win, so "chicken stock"
+// lands in Store cupboard (stock) rather than Meat & fish, "chopped
+// tomatoes" (tinned) in Store cupboard rather than Fruit & veg, and
+// anything frozen in Frozen.
+const SHOP_GROUPS = [
+  "Fruit & veg",
+  "Meat & fish",
+  "Dairy & eggs",
+  "Bakery",
+  "Frozen",
+  "Store cupboard",
+  "Drinks",
+  "Household",
+  "Everything else",
+] as const;
+
+type ShopGroup = (typeof SHOP_GROUPS)[number];
+
+const GROUP_KEYWORDS: [ShopGroup, string[]][] = [
+  [
+    "Frozen",
+    ["frozen", "ice cream", "ice lolly", "ice lollies", "fish fingers"],
+  ],
+  [
+    "Store cupboard",
+    [
+      "chopped tomatoes", "tinned", "passata", "tomato puree",
+      "tomato purée", "tomato paste", "stock", "olive oil", "vegetable oil",
+      "sunflower oil", "rapeseed oil", "sesame oil", "oil", "pasta",
+      "spaghetti", "penne", "fusilli", "macaroni", "tagliatelle", "rice",
+      "noodles", "flour", "cornflour", "sugar", "black pepper",
+      "peppercorns", "paprika", "cumin", "turmeric", "cinnamon", "nutmeg",
+      "curry powder", "curry paste", "chilli powder", "chilli flakes",
+      "garam masala", "mixed herbs", "oregano", "bay leaves", "vinegar",
+      "soy sauce", "worcestershire sauce", "hot sauce", "sriracha",
+      "pesto", "honey", "mustard", "ketchup", "lentils", "chickpeas",
+      "kidney beans", "baked beans", "cannellini beans", "butter beans",
+      "coconut milk", "coconut cream", "peanut butter", "breadcrumbs",
+      "couscous", "quinoa", "oats", "jam", "marmalade", "bicarbonate",
+      "baking powder", "cocoa", "chocolate", "salt", "gravy granules",
+      "stuffing mix", "gnocchi", "garlic powder", "onion powder",
+      "spices", "spice", "seasoning",
+    ],
+  ],
+  [
+    "Drinks",
+    [
+      "juice", "wine", "beer", "lager", "ale", "cider", "cola", "lemonade",
+      "fruit squash", "cordial", "coffee", "tea bags", "herbal tea",
+      "tonic water", "sparkling water", "gin", "vodka", "whisky", "prosecco",
+    ],
+  ],
+  [
+    "Bakery",
+    [
+      "bread", "rolls", "roll", "buns", "bun", "baguette", "pitta", "naan",
+      "wraps", "wrap", "tortillas", "tortilla", "brioche", "croissant",
+      "crumpets", "crumpet", "muffins", "muffin", "pizza base",
+      "pizza dough", "dough", "pastry", "ciabatta", "focaccia", "sourdough",
+      "bagels", "bagel", "flatbreads", "flatbread", "sub rolls",
+    ],
+  ],
+  [
+    "Dairy & eggs",
+    [
+      "milk", "cheese", "mozzarella", "cheddar", "parmesan", "cream",
+      "creme fraiche", "yoghurt", "yogurt", "butter", "eggs", "egg",
+      "mascarpone", "ricotta", "halloumi", "feta", "gruyere", "brie",
+      "camembert", "custard", "mayonnaise", "sour cream", "fromage frais",
+      "creme caramel",
+    ],
+  ],
+  [
+    "Meat & fish",
+    [
+      "chicken", "beef", "pork", "lamb", "mince", "sausages", "sausage",
+      "bacon", "ham", "gammon", "chorizo", "salami", "pepperoni",
+      "prosciutto", "pancetta", "meatballs", "meatball", "steak", "turkey",
+      "duck", "salmon", "cod", "haddock", "tuna", "prawns", "prawn",
+      "fish", "mackerel", "sardines", "anchovies", "trout", "sea bass",
+      "crab", "mussels", "squid", "hake", "plaice",
+    ],
+  ],
+  [
+    "Fruit & veg",
+    [
+      "onions", "onion", "spring onions", "garlic", "tomatoes", "tomato",
+      "potatoes", "potato", "sweet potatoes", "carrots", "carrot",
+      "peppers", "pepper", "courgettes", "courgette", "aubergines",
+      "aubergine", "mushrooms", "mushroom", "spinach", "lettuce",
+      "cucumber", "broccoli", "cauliflower", "leeks", "leek", "celery",
+      "cabbage", "kale", "avocado", "lemons", "lemon", "limes", "lime",
+      "oranges", "orange", "apples", "apple", "bananas", "banana",
+      "grapes", "strawberries", "raspberries", "blueberries", "berries",
+      "mango", "pineapple", "melon", "pears", "pear", "peaches", "plums",
+      "ginger", "chillies", "chilli", "salad", "sweetcorn", "peas",
+      "green beans", "butternut squash", "shallots", "shallot", "radishes",
+      "beetroot", "parsnips", "parsnip", "swede", "asparagus", "fennel",
+      "mangetout", "rocket", "watercress", "basil", "coriander", "parsley",
+      "mint", "dill", "chives", "rosemary", "thyme", "sage", "tarragon",
+      "fresh herbs", "herbs",
+    ],
+  ],
+  [
+    "Household",
+    [
+      "kitchen roll", "toilet roll", "bin bags", "bin liners",
+      "washing up liquid", "dishwasher tablets", "bleach", "cleaning",
+      "surface spray", "foil", "cling film", "baking paper", "parchment",
+      "soap", "shampoo", "conditioner", "toothpaste", "deodorant",
+      "batteries", "detergent", "fabric softener", "sponges", "hand wash",
+      "shower gel", "nappies", "cat food", "dog food", "pet food",
+    ],
+  ],
+];
+
+function itemGroup(item: ShoppingItem): ShopGroup {
+  const hay = ` ${`${item.name} ${item.detail}`
+    .toLowerCase()
+    .replace(/[^a-zà-ÿ0-9]+/g, " ")} `;
+  for (const [group, keywords] of GROUP_KEYWORDS) {
+    for (const kw of keywords) {
+      if (hay.includes(` ${kw} `)) return group;
+    }
+  }
+  return "Everything else";
+}
+
 function completenessLabel(r: Recipe): string {
   if (r.completeness === "full") return "Full recipe";
   if (r.completeness === "ingredients-only") return "Ingredients only";
@@ -259,6 +390,24 @@ export function App() {
     };
   }, [items]);
 
+  // The list grouped into supermarket sections for display. Items keep
+  // the server's order (unticked first) inside each group.
+  const groupedItems = useMemo(() => {
+    const byGroup = new Map<ShopGroup, ShoppingItem[]>();
+    for (const item of items) {
+      const g = itemGroup(item);
+      const arr = byGroup.get(g);
+      if (arr) arr.push(item);
+      else byGroup.set(g, [item]);
+    }
+    return SHOP_GROUPS.flatMap((name) => {
+      const groupItems = byGroup.get(name);
+      return groupItems && groupItems.length > 0
+        ? [{ name, items: groupItems }]
+        : [];
+    });
+  }, [items]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     let list = recipes.filter((r) => {
@@ -333,7 +482,7 @@ export function App() {
   };
 
   const copyShoppingList = async () => {
-    const lines = items.map((i) => {
+    const lineFor = (i: ShoppingItem) => {
       const partial = isPartial(i);
       const marker = i.ticked ? "✓" : partial ? "◐" : "•";
       const have =
@@ -347,9 +496,12 @@ export function App() {
             : ` — ${money(i.pricePence)}`
           : "";
       return `${marker} ${i.name}${have}${price}`;
-    });
+    };
+    const sections = groupedItems.map(
+      (g) => `${g.name}\n${g.items.map(lineFor).join("\n")}`,
+    );
     const ok = await copyText(
-      `Shopping list\n${lines.join("\n")}\nStill to buy: ${money(totals.remaining)}`,
+      `Shopping list\n\n${sections.join("\n\n")}\n\nStill to buy: ${money(totals.remaining)}`,
     );
     setCopied(ok ? "list" : "");
     if (ok) window.setTimeout(() => setCopied(""), 2000);
@@ -609,26 +761,35 @@ export function App() {
                   above, or pop an extra in below.
                 </p>
               ) : (
-                <ul className="mt-4 divide-y divide-[var(--border)]">
-                  {items.map((item) => (
-                    <ShoppingRow
-                      key={item.id}
-                      item={item}
-                      onToggle={(ticked) =>
-                        toggleItem.mutate({ id: item.id, ticked })
-                      }
-                      onSetHave={(haveQty) =>
-                        setHave.mutate({ id: item.id, haveQty })
-                      }
-                      onRemove={() => removeItem.mutate(item.id)}
-                      onPrice={(pricePence) =>
-                        setPrice.mutate({ id: item.id, pricePence })
-                      }
-                      onRequestCheck={() => requestCheck.mutate(item.id)}
-                      checkPending={requestCheck.isPending}
-                    />
+                <div className="mt-2">
+                  {groupedItems.map((group) => (
+                    <div key={group.name} className="mt-4 first:mt-2">
+                      <h3 className="text-xs font-semibold tracking-wide text-[var(--dim)] uppercase">
+                        {group.name}
+                      </h3>
+                      <ul className="divide-y divide-[var(--border)]">
+                        {group.items.map((item) => (
+                          <ShoppingRow
+                            key={item.id}
+                            item={item}
+                            onToggle={(ticked) =>
+                              toggleItem.mutate({ id: item.id, ticked })
+                            }
+                            onSetHave={(haveQty) =>
+                              setHave.mutate({ id: item.id, haveQty })
+                            }
+                            onRemove={() => removeItem.mutate(item.id)}
+                            onPrice={(pricePence) =>
+                              setPrice.mutate({ id: item.id, pricePence })
+                            }
+                            onRequestCheck={() => requestCheck.mutate(item.id)}
+                            checkPending={requestCheck.isPending}
+                          />
+                        ))}
+                      </ul>
+                    </div>
                   ))}
-                </ul>
+                </div>
               )}
 
               <div className="mt-4 flex flex-wrap gap-2">
@@ -947,6 +1108,7 @@ function ShoppingRow({
   const [asking, setAsking] = useState(false);
   const [haveDraft, setHaveDraft] = useState("");
   const [haveError, setHaveError] = useState("");
+  const [showDetail, setShowDetail] = useState(false);
 
   const savePrice = () => {
     const p = draft.trim().replace(/^£/, "");
@@ -1055,15 +1217,52 @@ function ShoppingRow({
               ` · ${money(remainingPence(item))} of ${money(item.pricePence)} left to pay`}
           </p>
         )}
-        {counted && !asking && (
-          <button
-            type="button"
-            onClick={openAsk}
-            aria-label={`Set how many of ${item.name} you already have`}
-            className="mt-0.5 rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
-          >
-            {item.haveQty > 0 ? "Change how many you have" : "Have some already?"}
-          </button>
+        {!asking && (counted || item.forDish || item.manual) && (
+          <div className="mt-0.5 flex flex-wrap gap-2">
+            {counted && (
+              <button
+                type="button"
+                onClick={openAsk}
+                aria-label={`Set how many of ${item.name} you already have`}
+                className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+              >
+                {item.haveQty > 0
+                  ? "Change how many you have"
+                  : "Have some already?"}
+              </button>
+            )}
+            {(item.forDish || item.manual) && (
+              <button
+                type="button"
+                onClick={() => setShowDetail((d) => !d)}
+                aria-expanded={showDetail}
+                aria-label={
+                  showDetail
+                    ? `Hide what ${item.name} is for`
+                    : `Show what ${item.name} is for`
+                }
+                className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+              >
+                {showDetail ? "Less detail" : "More detail"}
+              </button>
+            )}
+          </div>
+        )}
+        {showDetail && (
+          <div className="mt-1.5 rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-sm">
+            {item.forDish ? (
+              <>
+                <p className="font-medium">For this week's:</p>
+                <ul className="mt-0.5 list-inside list-disc">
+                  {item.forDish.split(", ").map((dish) => (
+                    <li key={dish}>{dish}</li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p>An extra you added — not for a dish in this week's plan.</p>
+            )}
+          </div>
         )}
         {asking && item.qty != null && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
