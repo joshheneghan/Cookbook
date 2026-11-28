@@ -33,6 +33,20 @@
 // the line drops back to partly ticked. The still-to-buy money for a
 // partly ticked line is its price scaled by the fraction still to buy
 // (the price covers the whole line as listed at ASDA).
+//
+// Cupboard tracking: the cookbook keeps a running guess at what is in
+// Josh's cupboard (cupboard_items, keyed by parsed item). The evidence
+// is his own actions, nothing else: removing a line via "Remove already
+// in cupboard" records that he has it; ticking a line off (or recording
+// an already-have amount) records that he has it; a finished shop
+// records what he bought as now in the cupboard — and when he buys an
+// item again on a later day, the lot he had before is taken as used up,
+// which is the inference he asked for ("one week I click off pasta and
+// then the next, I buy some, you can assume I had none"). Setting an
+// already-have amount to none marks the item used up. Every entry shows
+// its basis and can be corrected in the app (Used up / Still have it /
+// Forget), and a shopping-list line whose item is believed to be in the
+// cupboard carries a hint saying so.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { asc, desc, eq } from "drizzle-orm";
@@ -85,6 +99,21 @@ const shoppingItemOut = z.object({
   haveQty: z.number(),
   remainingQty: z.number().nullable(),
   manual: z.boolean(),
+  cupboardHint: z
+    .object({ source: z.string(), updatedAt: z.string() })
+    .nullable(),
+});
+
+const cupboardOut = z.object({
+  id: z.number(),
+  itemKey: z.string(),
+  name: z.string(),
+  qty: z.number().nullable(),
+  unit: z.string(),
+  status: z.enum(["have", "used_up"]),
+  source: z.string(),
+  note: z.string(),
+  updatedAt: z.string(),
 });
 
 const shopOut = z.object({
@@ -107,6 +136,7 @@ const cookbookResponse = z.object({
   weekMeals: z.array(weekMealOut),
   shoppingItems: z.array(shoppingItemOut),
   shops: z.array(shopOut),
+  cupboard: z.array(cupboardOut),
 });
 
 type CookbookResponse = z.infer<typeof cookbookResponse>;
@@ -518,15 +548,190 @@ function remainingPenceOf(item: {
   return item.pricePence;
 }
 
+// --- Cupboard tracking -------------------------------------------------
+// Every update writes the item's display name with the amount the
+// evidence covers folded in (combinedName), so the cupboard list reads
+// like the shopping list does ("3 onions", "2 tbsp olive oil"); qty/unit
+// are stored alongside for the client's quantity label.
+
+type ShoppingRow = typeof schema.shoppingItems.$inferSelect;
+
+function cupboardIdentity(row: { name: string }): {
+  itemKey: string;
+  item: string;
+  qty: number | null;
+  unit: string;
+} {
+  const parsed = parseIngredient(row.name);
+  return {
+    itemKey: parsed.itemKey,
+    item: parsed.item,
+    qty: parsed.qty,
+    unit: parsed.unit,
+  };
+}
+
+async function upsertCupboard(
+  ctx: Ctx,
+  entry: {
+    itemKey: string;
+    name: string;
+    qty: number | null;
+    unit: string;
+    status: "have" | "used_up";
+    source: string;
+    note: string;
+  },
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  await db
+    .insert(schema.cupboardItems)
+    .values({ ...entry, updatedAt: now })
+    .onConflictDoUpdate({
+      target: schema.cupboardItems.itemKey,
+      set: {
+        name: entry.name,
+        qty: entry.qty,
+        unit: entry.unit,
+        status: entry.status,
+        source: entry.source,
+        note: entry.note,
+        updatedAt: now,
+      },
+    });
+}
+
+async function cupboardEntryFor(
+  ctx: Ctx,
+  itemKey: string,
+): Promise<typeof schema.cupboardItems.$inferSelect | undefined> {
+  const db = ctx.db<typeof schema>();
+  return (
+    await db
+      .select()
+      .from(schema.cupboardItems)
+      .where(eq(schema.cupboardItems.itemKey, itemKey))
+  )[0];
+}
+
+function displayNameFor(item: string, qty: number | null, unit: string): string {
+  return combinedName({ item, unit, qty, fallbackName: item });
+}
+
+// Ticking a line off in full is taken as "he has this" — the line's
+// whole amount goes down as in the cupboard. An item already believed
+// to be in the cupboard keeps its earlier evidence: ticking it in the
+// shop on the way to "Shop finished" adds nothing new, and the older
+// date is what the bought-again inference in finishShop compares
+// against.
+async function noteTickedOff(ctx: Ctx, row: ShoppingRow): Promise<void> {
+  const identity = cupboardIdentity(row);
+  const existing = await cupboardEntryFor(ctx, identity.itemKey);
+  if (existing && existing.status === "have") return;
+  const qty = row.qty ?? identity.qty;
+  const unit = row.qty != null ? row.unit : identity.unit;
+  await upsertCupboard(ctx, {
+    itemKey: identity.itemKey,
+    name: displayNameFor(identity.item, qty, unit),
+    qty,
+    unit,
+    status: "have",
+    source: "ticked-off",
+    note: "",
+  });
+}
+
+// An already-have amount recorded on a line: more than none means that
+// much is in the cupboard; setting it back to none is an explicit "I
+// haven't got any", so the item is taken as used up whatever the
+// earlier evidence was.
+async function noteHaveQty(
+  ctx: Ctx,
+  row: ShoppingRow,
+  have: number,
+): Promise<void> {
+  const identity = cupboardIdentity(row);
+  if (have > 0) {
+    const partial = row.qty != null && have < row.qty;
+    await upsertCupboard(ctx, {
+      itemKey: identity.itemKey,
+      name: displayNameFor(identity.item, have, row.unit),
+      qty: have,
+      unit: row.unit,
+      status: "have",
+      source: "ticked-off",
+      note: partial
+        ? `You said you already had ${displayNameFor(identity.item, have, row.unit)} of the ${displayNameFor(identity.item, row.qty, row.unit)} on the list.`
+        : "",
+    });
+    return;
+  }
+  const existing = await cupboardEntryFor(ctx, identity.itemKey);
+  if (!existing) return;
+  await upsertCupboard(ctx, {
+    itemKey: identity.itemKey,
+    name: existing.name,
+    qty: null,
+    unit: existing.unit,
+    status: "used_up",
+    source: existing.source,
+    note: "You set the amount you already have to none — taken as used up.",
+  });
+}
+
+// A finished shop brings its ticked items home: each is recorded as in
+// the cupboard with the amount bought. When the item was already
+// believed to be in the cupboard from an earlier day, buying it again
+// is taken as the earlier lot having run out first — the inference Josh
+// described — and the note on the entry says so.
+async function noteBought(ctx: Ctx, row: ShoppingRow): Promise<void> {
+  const identity = cupboardIdentity(row);
+  const existing = await cupboardEntryFor(ctx, identity.itemKey);
+  const now = new Date();
+  const earlierDay =
+    existing != null &&
+    existing.updatedAt.toDateString() !== now.toDateString();
+  const note =
+    existing && existing.status === "have" && earlierDay
+      ? `Bought again — the lot noted on ${existing.updatedAt.toLocaleDateString(
+          "en-GB",
+          { day: "numeric", month: "short" },
+        )} is taken as used up first, so this is a fresh lot.`
+      : "";
+  const qty = row.qty ?? identity.qty;
+  const unit = row.qty != null ? row.unit : identity.unit;
+  await upsertCupboard(ctx, {
+    itemKey: identity.itemKey,
+    name: displayNameFor(identity.item, qty, unit),
+    qty,
+    unit,
+    status: "have",
+    source: "bought",
+    note,
+  });
+}
+
 async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
   const db = ctx.db<typeof schema>();
-  const [recipeRows, weekRows, itemRows, metaRows, shopRows] = await Promise.all([
-    db.select().from(schema.recipes).orderBy(asc(schema.recipes.title)),
-    db.select().from(schema.weekMeals).orderBy(asc(schema.weekMeals.sortOrder), asc(schema.weekMeals.id)),
-    db.select().from(schema.shoppingItems).orderBy(asc(schema.shoppingItems.ticked), asc(schema.shoppingItems.sortOrder), asc(schema.shoppingItems.id)),
-    db.select().from(schema.meta),
-    db.select().from(schema.shops).orderBy(desc(schema.shops.finishedAt), desc(schema.shops.id)),
-  ]);
+  const [recipeRows, weekRows, itemRows, metaRows, shopRows, cupboardRows] =
+    await Promise.all([
+      db.select().from(schema.recipes).orderBy(asc(schema.recipes.title)),
+      db.select().from(schema.weekMeals).orderBy(asc(schema.weekMeals.sortOrder), asc(schema.weekMeals.id)),
+      db.select().from(schema.shoppingItems).orderBy(asc(schema.shoppingItems.ticked), asc(schema.shoppingItems.sortOrder), asc(schema.shoppingItems.id)),
+      db.select().from(schema.meta),
+      db.select().from(schema.shops).orderBy(desc(schema.shops.finishedAt), desc(schema.shops.id)),
+      db.select().from(schema.cupboardItems).orderBy(desc(schema.cupboardItems.updatedAt), desc(schema.cupboardItems.id)),
+    ]);
+  // Cupboard hints: a still-to-buy line whose item is believed to be in
+  // the cupboard (and for which no already-have amount has been recorded
+  // on the line itself) carries the belief's basis, so Josh can check
+  // the cupboard before buying a second lot.
+  const cupboardHaveByKey = new Map(
+    cupboardRows
+      .filter((c) => c.status === "have")
+      .map((c) => [c.itemKey, c]),
+  );
   const weekOf = metaRows.find((m) => m.key === "week_of")?.value ?? null;
   const pricesNote = metaRows.find((m) => m.key === "prices_note")?.value ?? null;
   // The week's dinner cost: the sum of every priced item on the list,
@@ -616,23 +821,35 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       day: w.day,
       date: w.date,
     })),
-    shoppingItems: itemRows.map((i) => ({
-      id: i.id,
-      name: i.name,
-      forDish: i.forDish,
-      detail: i.detail,
-      pantry: i.pantry === 1,
-      pricePence: i.pricePence,
-      priceCheckedAt: i.priceCheckedAt ? i.priceCheckedAt.toISOString() : null,
-      priceCheckPending: i.priceCheckRequestedAt != null,
-      ticked: i.ticked === 1,
-      qty: i.qty,
-      unit: i.unit,
-      haveQty: i.haveQty,
-      remainingQty:
-        i.qty != null ? Math.max(0, i.qty - Math.min(i.haveQty, i.qty)) : null,
-      manual: i.manual === 1,
-    })),
+    shoppingItems: itemRows.map((i) => {
+      const cupboardEntry =
+        i.ticked === 0 && i.haveQty === 0
+          ? cupboardHaveByKey.get(parseIngredient(i.name).itemKey)
+          : undefined;
+      return {
+        id: i.id,
+        name: i.name,
+        forDish: i.forDish,
+        detail: i.detail,
+        pantry: i.pantry === 1,
+        pricePence: i.pricePence,
+        priceCheckedAt: i.priceCheckedAt ? i.priceCheckedAt.toISOString() : null,
+        priceCheckPending: i.priceCheckRequestedAt != null,
+        ticked: i.ticked === 1,
+        qty: i.qty,
+        unit: i.unit,
+        haveQty: i.haveQty,
+        remainingQty:
+          i.qty != null ? Math.max(0, i.qty - Math.min(i.haveQty, i.qty)) : null,
+        manual: i.manual === 1,
+        cupboardHint: cupboardEntry
+          ? {
+              source: cupboardEntry.source,
+              updatedAt: cupboardEntry.updatedAt.toISOString(),
+            }
+          : null,
+      };
+    }),
     shops: shopRows.map((s) => ({
       id: s.id,
       finishedAt: s.finishedAt.toISOString(),
@@ -640,6 +857,22 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       paidPence: s.paidPence,
       itemCount: s.itemCount,
       pricedCount: s.pricedCount,
+    })),
+    // Believed-in-the-cupboard first, then taken-as-used-up, each newest
+    // first (the query already orders by updatedAt desc).
+    cupboard: [
+      ...cupboardRows.filter((c) => c.status === "have"),
+      ...cupboardRows.filter((c) => c.status === "used_up"),
+    ].map((c) => ({
+      id: c.id,
+      itemKey: c.itemKey,
+      name: c.name,
+      qty: c.qty,
+      unit: c.unit,
+      status: c.status,
+      source: c.source,
+      note: c.note,
+      updatedAt: c.updatedAt.toISOString(),
     })),
   };
 }
@@ -1192,6 +1425,9 @@ export const Actions = {
           haveQty: args.ticked ? (row?.qty ?? row?.haveQty ?? 0) : 0,
         })
         .where(eq(schema.shoppingItems.id, args.id));
+      // Ticking a line off is cupboard evidence: he has this. Unticking
+      // is not — it is too often just an undo — so it changes nothing.
+      if (args.ticked && row) await noteTickedOff(ctx, row);
       ctx.invalidateQueries();
       return OK;
     },
@@ -1222,6 +1458,7 @@ export const Actions = {
           ticked: row.qty != null && have >= row.qty ? 1 : 0,
         })
         .where(eq(schema.shoppingItems.id, args.id));
+      await noteHaveQty(ctx, row, have);
       ctx.invalidateQueries();
       return OK;
     },
@@ -1262,6 +1499,93 @@ export const Actions = {
     async handler(ctx, args): Promise<OkResponse> {
       const db = ctx.db<typeof schema>();
       await db.delete(schema.shoppingItems).where(eq(schema.shoppingItems.id, args.id));
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
+  removeCupboardItems: defineAction({
+    description: "Removes the selected shopping list items in one go because Josh already has them in the cupboard: each selected line is deleted from the list and recorded in the cupboard tracker as in the cupboard (source \"cupboard-remove\"), with the line's amount as the amount he has. Returns how many items were removed.",
+    request: z.object({
+      ids: z.array(z.number().int().positive()).min(1).max(200),
+    }),
+    response: z.object({ removed: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.shoppingItems);
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const selected = args.ids
+        .map((id) => byId.get(id))
+        .filter((r): r is ShoppingRow => r != null);
+      for (const row of selected) {
+        const identity = cupboardIdentity(row);
+        const qty = row.qty ?? identity.qty;
+        const unit = row.qty != null ? row.unit : identity.unit;
+        await upsertCupboard(ctx, {
+          itemKey: identity.itemKey,
+          name: displayNameFor(identity.item, qty, unit),
+          qty,
+          unit,
+          status: "have",
+          source: "cupboard-remove",
+          note: "",
+        });
+      }
+      const statements: BatchItem<"sqlite">[] = selected.map((row) =>
+        db
+          .delete(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, row.id)),
+      );
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      ctx.invalidateQueries();
+      return { removed: selected.length };
+    },
+  }),
+
+  setCupboardStatus: defineAction({
+    description: "Corrects one cupboard entry by hand: marks an item as still in the cupboard (\"have\") or as used up (\"used_up\"). The correction is recorded with source \"manual\" so the entry shows it was set by Josh rather than guessed.",
+    request: z.object({
+      id: z.number().int().positive(),
+      status: z.enum(["have", "used_up"]),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      const row = (
+        await db
+          .select()
+          .from(schema.cupboardItems)
+          .where(eq(schema.cupboardItems.id, args.id))
+      )[0];
+      if (!row) throw new Error("setCupboardStatus: cupboard item not found");
+      await db
+        .update(schema.cupboardItems)
+        .set({
+          status: args.status,
+          source: "manual",
+          note:
+            args.status === "used_up"
+              ? "You marked this as used up."
+              : "You marked this as still in the cupboard.",
+          qty: args.status === "used_up" ? null : row.qty,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.cupboardItems.id, args.id));
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
+  removeCupboardItem: defineAction({
+    description: "Forgets one cupboard entry entirely, so the cookbook stops tracking that item until new evidence (a tick, a removal or a finished shop) records it again.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.cupboardItems)
+        .where(eq(schema.cupboardItems.id, args.id));
       ctx.invalidateQueries();
       return OK;
     },
@@ -1532,6 +1856,9 @@ export const Actions = {
         0,
       );
       const pricedCount = ticked.filter((i) => i.pricePence != null).length;
+      // The ticked items are the ones he bought: each goes down as now
+      // in the cupboard (see noteBought for the bought-again inference).
+      for (const row of ticked) await noteBought(ctx, row);
       const statements: BatchItem<"sqlite">[] = [
         db.insert(schema.shops).values({
           estimatedPence,

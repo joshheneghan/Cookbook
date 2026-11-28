@@ -12,6 +12,7 @@ type Cookbook = ApiResponse<typeof api, "getCookbook">;
 type Recipe = Cookbook["recipes"][number];
 type ShoppingItem = Cookbook["shoppingItems"][number];
 type Shop = Cookbook["shops"][number];
+type CupboardEntry = Cookbook["cupboard"][number];
 
 const CATEGORIES = [
   "All",
@@ -65,6 +66,43 @@ function fmtDateTime(iso: string | null): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function fmtDay(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+// How a cupboard belief arose, in plain words — the entries are guesses
+// from Josh's own actions, so each one shows its basis.
+function cupboardBasis(source: string): string {
+  switch (source) {
+    case "cupboard-remove":
+      return "You removed it from the list as already in the cupboard";
+    case "ticked-off":
+      return "Ticked off the shopping list";
+    case "bought":
+      return "Bought in a finished shop";
+    case "manual":
+      return "You set this";
+    default:
+      return "Noted";
+  }
+}
+
+function cupboardHintText(hint: { source: string; updatedAt: string }): string {
+  const day = fmtDay(hint.updatedAt);
+  switch (hint.source) {
+    case "bought":
+      return `You bought this on ${day} — you may still have some in the cupboard.`;
+    case "cupboard-remove":
+      return `You marked this as in the cupboard on ${day}.`;
+    case "manual":
+      return `You marked this as in the cupboard on ${day}.`;
+    default:
+      return `You ticked this off on ${day} — taken as already in the cupboard.`;
+  }
 }
 
 function todayIso(): string {
@@ -326,6 +364,26 @@ export function App() {
     mutationFn: async (id: number) => await api.removeShoppingItem({ id }),
     onSuccess: invalidate,
   });
+  const removeCupboard = useMutation({
+    mutationFn: async (ids: number[]) =>
+      await api.removeCupboardItems({ ids }),
+    onSuccess: () => {
+      setCupboardMode(false);
+      setCupboardSel([]);
+      setCupboardError("");
+      invalidate();
+    },
+    onError: (e) => setCupboardError(e.message),
+  });
+  const setCupboard = useMutation({
+    mutationFn: async (v: { id: number; status: "have" | "used_up" }) =>
+      await api.setCupboardStatus(v),
+    onSuccess: invalidate,
+  });
+  const forgetCupboard = useMutation({
+    mutationFn: async (id: number) => await api.removeCupboardItem({ id }),
+    onSuccess: invalidate,
+  });
   const setPrice = useMutation({
     mutationFn: async (v: { id: number; pricePence: number | null }) =>
       await api.setItemPrice(v),
@@ -399,12 +457,18 @@ export function App() {
   );
   const [shopPaid, setShopPaid] = useState("");
   const [shopError, setShopError] = useState("");
+  // "Remove already in cupboard" mode: the list's checkboxes become a
+  // selection for the items he already has, removed in one go.
+  const [cupboardMode, setCupboardMode] = useState(false);
+  const [cupboardSel, setCupboardSel] = useState<number[]>([]);
+  const [cupboardError, setCupboardError] = useState("");
 
   const data = cookbook.data;
   const recipes = useMemo(() => data?.recipes ?? [], [data]);
   const weekMeals = data?.weekMeals ?? [];
   const items = data?.shoppingItems ?? [];
   const shops = data?.shops ?? [];
+  const cupboard = data?.cupboard ?? [];
 
   const weekTitles = useMemo(
     () => new Set(weekMeals.map((m) => m.title.toLowerCase())),
@@ -584,6 +648,11 @@ export function App() {
     finishShop.mutate({ paidPence: Math.round(val * 100) });
   };
 
+  const toggleCupboardSel = (id: number, selected: boolean) =>
+    setCupboardSel((sel) =>
+      selected ? [...sel, id] : sel.filter((x) => x !== id),
+    );
+
   const renderRow = (item: ShoppingItem) => (
     <ShoppingRow
       key={item.id}
@@ -597,6 +666,9 @@ export function App() {
       onEdit={(v) => updateItem.mutate({ id: item.id, ...v })}
       onRequestCheck={() => requestCheck.mutate(item.id)}
       checkPending={requestCheck.isPending}
+      selectMode={cupboardMode && !item.ticked}
+      selected={cupboardSel.includes(item.id)}
+      onSelectChange={(selected) => toggleCupboardSel(item.id, selected)}
     />
   );
 
@@ -835,7 +907,7 @@ export function App() {
                 </div>
               </div>
 
-              {totals.tickedCount > 0 && shopStage === "idle" && (
+              {totals.tickedCount > 0 && shopStage === "idle" && !cupboardMode && (
                 <div className="mt-4">
                   <button
                     type="button"
@@ -849,7 +921,53 @@ export function App() {
                   </button>
                 </div>
               )}
-              {tickedItems.length > 0 && shopStage === "confirm" && (
+              {cupboardMode && (
+                <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
+                  <p className="font-medium">Remove already in cupboard</p>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    Tick everything you've already got in the cupboard, then
+                    tap Remove — those items come off the list and are
+                    remembered as in the cupboard.
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => removeCupboard.mutate(cupboardSel)}
+                      disabled={
+                        cupboardSel.length === 0 || removeCupboard.isPending
+                      }
+                      className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
+                    >
+                      {removeCupboard.isPending
+                        ? "Removing…"
+                        : cupboardSel.length === 0
+                          ? "Remove selected"
+                          : `Remove ${cupboardSel.length} selected`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCupboardMode(false);
+                        setCupboardSel([]);
+                        setCupboardError("");
+                      }}
+                      className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
+                    >
+                      Cancel
+                    </button>
+                    <span className="text-sm text-[var(--dim)]">
+                      {cupboardSel.length}{" "}
+                      {cupboardSel.length === 1 ? "item" : "items"} selected
+                    </span>
+                  </div>
+                  {cupboardError && (
+                    <p className="mt-2 text-sm text-[var(--accent)]">
+                      {cupboardError}
+                    </p>
+                  )}
+                </div>
+              )}
+              {tickedItems.length > 0 && shopStage === "confirm" && !cupboardMode && (
                 <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
                   <p className="font-medium">Finish this shop?</p>
                   <p className="mt-1 text-sm text-[var(--dim)]">
@@ -879,7 +997,7 @@ export function App() {
                   </div>
                 </div>
               )}
-              {tickedItems.length > 0 && shopStage === "amount" && (
+              {tickedItems.length > 0 && shopStage === "amount" && !cupboardMode && (
                 <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
                   <label htmlFor="shop-paid" className="font-medium">
                     How much was this shop?
@@ -947,7 +1065,7 @@ export function App() {
                       </ul>
                     </div>
                   ))}
-                  {tickedItems.length > 0 && (
+                  {tickedItems.length > 0 && !cupboardMode && (
                     <div className="mt-4">
                       <h3 className="text-xs font-semibold tracking-wide text-[var(--dim)] uppercase">
                         Ticked
@@ -975,6 +1093,19 @@ export function App() {
                 >
                   Untick all
                 </button>
+                {!cupboardMode && items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCupboardSel([]);
+                      setCupboardError("");
+                      setCupboardMode(true);
+                    }}
+                    className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+                  >
+                    Remove already in cupboard
+                  </button>
+                )}
               </div>
               {requestCheck.error && (
                 <p className="mt-2 text-sm text-[var(--accent)]">
@@ -1086,6 +1217,143 @@ export function App() {
                 </ul>
               </section>
             )}
+
+            {/* In the cupboard: the running guess at what's in stock,
+                built from ticks, cupboard removals and finished shops */}
+            <section
+              aria-label="In the cupboard"
+              className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+            >
+              <h2 className="font-serif text-2xl font-semibold">
+                In the cupboard
+              </h2>
+              {cupboard.length === 0 ? (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Nothing tracked yet. Use "Remove already in cupboard" on
+                  the shopping list, or just tick things off and finish a
+                  shop — the cookbook keeps track of what's in from there.
+                </p>
+              ) : (
+                <>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    Guesses from what you tick off, remove as in the
+                    cupboard, and buy. Wrong? Tap "Used up" when something's
+                    gone — it learns from that too.
+                  </p>
+                  {cupboard.filter((c) => c.status === "have").length > 0 && (
+                    <ul className="mt-2 divide-y divide-[var(--border)]">
+                      {cupboard
+                        .filter((c) => c.status === "have")
+                        .map((entry) => (
+                          <li
+                            key={entry.id}
+                            className="flex flex-wrap items-start justify-between gap-2 py-2.5"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold">{entry.name}</p>
+                              <p className="text-sm text-[var(--dim)]">
+                                {cupboardBasis(entry.source)} ·{" "}
+                                {fmtDateTime(entry.updatedAt)}
+                              </p>
+                              {entry.note && (
+                                <p className="text-sm text-[var(--dim)]">
+                                  {entry.note}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 gap-2">
+                              <button
+                                type="button"
+                                aria-label={`Mark ${entry.name} as used up`}
+                                onClick={() =>
+                                  setCupboard.mutate({
+                                    id: entry.id,
+                                    status: "used_up",
+                                  })
+                                }
+                                className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+                              >
+                                Used up
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Forget ${entry.name} in the cupboard tracker`}
+                                onClick={() => forgetCupboard.mutate(entry.id)}
+                                className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+                              >
+                                Forget
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                  {cupboard.filter((c) => c.status === "used_up").length >
+                    0 && (
+                    <div className="mt-4">
+                      <h3 className="text-xs font-semibold tracking-wide text-[var(--dim)] uppercase">
+                        Taken as used up
+                      </h3>
+                      <ul className="divide-y divide-[var(--border)]">
+                        {cupboard
+                          .filter((c) => c.status === "used_up")
+                          .map((entry) => (
+                            <li
+                              key={entry.id}
+                              className="flex flex-wrap items-start justify-between gap-2 py-2.5"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-[var(--dim)]">
+                                  {entry.name}
+                                </p>
+                                <p className="text-sm text-[var(--dim)]">
+                                  {cupboardBasis(entry.source)} ·{" "}
+                                  {fmtDateTime(entry.updatedAt)}
+                                </p>
+                                {entry.note && (
+                                  <p className="text-sm text-[var(--dim)]">
+                                    {entry.note}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 gap-2">
+                                <button
+                                  type="button"
+                                  aria-label={`Mark ${entry.name} as still in the cupboard`}
+                                  onClick={() =>
+                                    setCupboard.mutate({
+                                      id: entry.id,
+                                      status: "have",
+                                    })
+                                  }
+                                  className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+                                >
+                                  Still have it
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Forget ${entry.name} in the cupboard tracker`}
+                                  onClick={() =>
+                                    forgetCupboard.mutate(entry.id)
+                                  }
+                                  className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)]"
+                                >
+                                  Forget
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+                  {(setCupboard.error || forgetCupboard.error) && (
+                    <p className="mt-2 text-sm text-[var(--accent)]">
+                      {(setCupboard.error ?? forgetCupboard.error)?.message}
+                    </p>
+                  )}
+                </>
+              )}
+            </section>
 
             {/* Pick tonight */}
             <section aria-label="Pick tonight's dinner" className="mt-8">
@@ -1318,6 +1586,9 @@ function ShoppingRow({
   onEdit,
   onRequestCheck,
   checkPending,
+  selectMode,
+  selected,
+  onSelectChange,
 }: {
   item: ShoppingItem;
   recipes: Recipe[];
@@ -1335,6 +1606,9 @@ function ShoppingRow({
   }) => void;
   onRequestCheck: () => void;
   checkPending: boolean;
+  selectMode: boolean;
+  selected: boolean;
+  onSelectChange: (selected: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -1446,17 +1720,31 @@ function ShoppingRow({
   };
 
   return (
-    <li className="flex items-start gap-3 py-2.5">
-      <input
-        type="checkbox"
-        checked={item.ticked}
-        ref={(el) => {
-          if (el) el.indeterminate = partial;
-        }}
-        onChange={(e) => onToggle(e.target.checked)}
-        aria-label={`Tick off ${item.name}`}
-        className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
-      />
+    <li
+      className={`flex items-start gap-3 py-2.5${
+        selectMode && selected ? " bg-[var(--accent-soft)]" : ""
+      }`}
+    >
+      {selectMode ? (
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={(e) => onSelectChange(e.target.checked)}
+          aria-label={`Select ${item.name} as already in the cupboard`}
+          className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
+        />
+      ) : (
+        <input
+          type="checkbox"
+          checked={item.ticked}
+          ref={(el) => {
+            if (el) el.indeterminate = partial;
+          }}
+          onChange={(e) => onToggle(e.target.checked)}
+          aria-label={`Tick off ${item.name}`}
+          className="mt-1 h-6 w-6 shrink-0 accent-[#9a2a1b]"
+        />
+      )}
       <div className="min-w-0 flex-1">
         {item.detail ? (
           <>
@@ -1506,7 +1794,12 @@ function ShoppingRow({
               ` · ${money(remainingPence(item))} of ${money(item.pricePence)} left to pay`}
           </p>
         )}
-        {!asking && !editingItem && (
+        {item.cupboardHint && !selectMode && (
+          <p className="text-sm font-medium text-[var(--sage)]">
+            {cupboardHintText(item.cupboardHint)}
+          </p>
+        )}
+        {!asking && !editingItem && !selectMode && (
           <div className="mt-0.5 flex flex-wrap gap-2">
             {counted && (
               <button
@@ -1545,7 +1838,7 @@ function ShoppingRow({
             </button>
           </div>
         )}
-        {editingItem && (
+        {editingItem && !selectMode && (
           <div className="mt-1.5 rounded-lg bg-[var(--surface-alt)] px-3 py-2.5">
             <div>
               <label
@@ -1651,7 +1944,7 @@ function ShoppingRow({
             </div>
           </div>
         )}
-        {showDetail && (
+        {showDetail && !selectMode && (
           <div className="mt-1.5 rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-sm">
             {item.forDish ? (
               <>
@@ -1683,7 +1976,7 @@ function ShoppingRow({
             )}
           </div>
         )}
-        {asking && item.qty != null && (
+        {asking && !selectMode && item.qty != null && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <label
               htmlFor={`have-${item.id}`}
@@ -1731,23 +2024,24 @@ function ShoppingRow({
         {haveError && (
           <p className="text-sm text-[var(--accent)]">{haveError}</p>
         )}
-        {item.priceCheckPending ? (
-          <p className="text-sm font-medium text-[var(--gold)]">
-            Price check requested — Muse is re-checking this at ASDA, the
-            new price will land here shortly.
-          </p>
-        ) : (
-          item.priceCheckedAt && (
-            <p className="text-sm text-[var(--dim)]">
-              ASDA price checked {fmtDateTime(item.priceCheckedAt)}
+        {!selectMode &&
+          (item.priceCheckPending ? (
+            <p className="text-sm font-medium text-[var(--gold)]">
+              Price check requested — Muse is re-checking this at ASDA, the
+              new price will land here shortly.
             </p>
-          )
-        )}
+          ) : (
+            item.priceCheckedAt && (
+              <p className="text-sm text-[var(--dim)]">
+                ASDA price checked {fmtDateTime(item.priceCheckedAt)}
+              </p>
+            )
+          ))}
         {priceError && (
           <p className="text-sm text-[var(--accent)]">{priceError}</p>
         )}
       </div>
-      {editing ? (
+      {!selectMode && editing ? (
         <span className="flex items-center gap-1">
           <label className="sr-only" htmlFor={`price-${item.id}`}>
             Price for {item.name} in pounds
@@ -1776,7 +2070,7 @@ function ShoppingRow({
             ✕
           </button>
         </span>
-      ) : (
+      ) : !selectMode ? (
         <span className="flex shrink-0 flex-col items-end gap-1">
           <button
             type="button"
@@ -1807,15 +2101,17 @@ function ShoppingRow({
             {item.priceCheckPending ? "Checking…" : "↻ Refresh price"}
           </button>
         </span>
+      ) : null}
+      {!selectMode && (
+        <button
+          type="button"
+          aria-label={`Remove ${item.name} from the shopping list`}
+          onClick={onRemove}
+          className="shrink-0 px-2 py-1 text-lg text-[var(--dim)]"
+        >
+          ×
+        </button>
       )}
-      <button
-        type="button"
-        aria-label={`Remove ${item.name} from the shopping list`}
-        onClick={onRemove}
-        className="shrink-0 px-2 py-1 text-lg text-[var(--dim)]"
-      >
-        ×
-      </button>
     </li>
   );
 }

@@ -66,6 +66,18 @@ export const shoppingItems = sqliteTable("shopping_items", {
   sortOrder: integer("sort_order").notNull().default(0),
 });
 
+// cupboardItems: what the cookbook believes is in Josh's cupboard, one
+// row per item (keyed by the parsed item key, so wording variants of one
+// item share a row). status "have" = believed in the cupboard, "used_up"
+// = believed gone. source records how the belief arose: "cupboard-remove"
+// (he removed the line via "Remove already in cupboard"), "ticked-off"
+// (ticked off the list, or an already-have amount recorded), "bought"
+// (came home in a finished shop), "manual" (he corrected it in the
+// cupboard section). note carries the latest inference in plain words
+// (e.g. a re-bought item's earlier lot taken as used up). These are
+// guesses from his own actions, never invented stock: qty is the amount
+// the evidence covers, null when no amount is known.
+
 // shops: one row per finished shop, written by finishShop when Josh taps
 // "Shop finished": the estimated total of the ticked items he cleared
 // (sum of their stored ASDA prices; pricedCount of itemCount had a price)
@@ -79,6 +91,22 @@ export const shops = sqliteTable("shops", {
   paidPence: integer("paid_pence").notNull(),
   itemCount: integer("item_count").notNull(),
   pricedCount: integer("priced_count").notNull(),
+});
+
+export const cupboardItems = sqliteTable("cupboard_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  itemKey: text("item_key").notNull().unique(),
+  name: text("name").notNull(),
+  qty: real("qty"),
+  unit: text("unit").notNull().default(""),
+  status: text("status", { enum: ["have", "used_up"] })
+    .notNull()
+    .default("have"),
+  source: text("source").notNull().default(""),
+  note: text("note").notNull().default(""),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
 export const meta = sqliteTable("meta", {

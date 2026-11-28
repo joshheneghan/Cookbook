@@ -43,6 +43,13 @@
       "when": 1795905909788,
       "tag": "0006_add_shops_table",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1795906683248,
+      "tag": "0007_add_cupboard_items_table",
+      "breakpoints": true
     }
   ]
 }
