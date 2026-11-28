@@ -9,7 +9,11 @@
 // shoppingItems: the tick-off shopping list. pricePence is null until a real
 // ASDA price is supplied (weekly price check or a manual edit); unpriced
 // items are excluded from totals. ticked persists across devices.
-// meta: small key/value state (current week_of).
+// priceCheckedAt is when the item's ASDA price was last set by a price
+// check; priceCheckRequestedAt is set when Josh taps the per-item refresh
+// button and cleared when the fresh price lands.
+// meta: small key/value state (current week_of, the stored week total, and
+// the last refreshed "what this week will actually cost" snapshot).
 
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -46,6 +50,10 @@ export const shoppingItems = sqliteTable("shopping_items", {
   detail: text("detail").notNull().default(""),
   pantry: integer("pantry").notNull().default(0),
   pricePence: integer("price_pence"),
+  priceCheckedAt: integer("price_checked_at", { mode: "timestamp_ms" }),
+  priceCheckRequestedAt: integer("price_check_requested_at", {
+    mode: "timestamp_ms",
+  }),
   ticked: integer("ticked").notNull().default(0),
   manual: integer("manual").notNull().default(0),
   sortOrder: integer("sort_order").notNull().default(0),

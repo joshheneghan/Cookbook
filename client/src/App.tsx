@@ -54,6 +54,18 @@ function fmtShort(iso: string): string {
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+function fmtDateTime(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 function todayIso(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -108,6 +120,14 @@ export function App() {
   const setPrice = useMutation({
     mutationFn: async (v: { id: number; pricePence: number | null }) =>
       await api.setItemPrice(v),
+    onSuccess: invalidate,
+  });
+  const refreshCost = useMutation({
+    mutationFn: async () => await api.refreshWeekCost({}),
+    onSuccess: invalidate,
+  });
+  const requestCheck = useMutation({
+    mutationFn: async (id: number) => await api.requestPriceCheck({ id }),
     onSuccess: invalidate,
   });
   const untickAll = useMutation({
@@ -293,7 +313,7 @@ export function App() {
 
         {data && data.seeded && (
           <>
-            {/* This week's dinner cost — fixed headline figure */}
+            {/* This week's dinner cost — headline figure with price refresh */}
             <section
               aria-label="Cost of this week's dinners"
               className="pt-5"
@@ -302,18 +322,52 @@ export function App() {
                 <p className="text-sm font-medium tracking-wide text-[var(--dim)] uppercase">
                   This is how much your dinner will cost this week
                 </p>
-                <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
-                  {money(data.weekTotalPence)}
-                </p>
-                <p className="mt-1 text-sm text-[var(--dim)]">
-                  {items.length === 0
-                    ? "Nothing on the shopping list yet — once this week's dishes are planned and priced at ASDA, the total lands here."
-                    : `${totals.priced} of ${items.length} items priced at ASDA${
-                        totals.priced < items.length
-                          ? " — the total grows as the rest get priced"
-                          : ""
-                      }. Ticking things off the list below doesn't change this figure.`}
-                </p>
+                {data.weekCostPence != null ? (
+                  <>
+                    <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
+                      {money(data.weekCostPence)}
+                    </p>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      After ticking off what you already have — refreshed{" "}
+                      {fmtDateTime(data.weekCostRefreshedAt)}. The whole list
+                      comes to {money(data.weekTotalPence)}.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
+                      {money(data.weekTotalPence)}
+                    </p>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      {items.length === 0
+                        ? "Nothing on the shopping list yet — once this week's dishes are planned and priced at ASDA, the total lands here."
+                        : `${totals.priced} of ${items.length} items priced at ASDA${
+                            totals.priced < items.length
+                              ? " — the total grows as the rest get priced"
+                              : ""
+                          }. Tick off what you already have below, then refresh the price to see what the week will actually cost.`}
+                    </p>
+                  </>
+                )}
+                {items.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => refreshCost.mutate()}
+                      disabled={refreshCost.isPending}
+                      className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white disabled:opacity-60"
+                    >
+                      {refreshCost.isPending
+                        ? "Refreshing…"
+                        : "↻ Refresh price"}
+                    </button>
+                    {refreshCost.error && (
+                      <p className="mt-2 text-sm text-[var(--accent)]">
+                        {refreshCost.error.message}
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
             </section>
 
@@ -458,6 +512,8 @@ export function App() {
                       onPrice={(pricePence) =>
                         setPrice.mutate({ id: item.id, pricePence })
                       }
+                      onRequestCheck={() => requestCheck.mutate(item.id)}
+                      checkPending={requestCheck.isPending}
                     />
                   ))}
                 </ul>
@@ -479,6 +535,11 @@ export function App() {
                   Untick all
                 </button>
               </div>
+              {requestCheck.error && (
+                <p className="mt-2 text-sm text-[var(--accent)]">
+                  {requestCheck.error.message}
+                </p>
+              )}
 
               <form
                 className="mt-4 flex flex-wrap items-end gap-2"
@@ -756,11 +817,15 @@ function ShoppingRow({
   onToggle,
   onRemove,
   onPrice,
+  onRequestCheck,
+  checkPending,
 }: {
   item: ShoppingItem;
   onToggle: (ticked: boolean) => void;
   onRemove: () => void;
   onPrice: (pricePence: number | null) => void;
+  onRequestCheck: () => void;
+  checkPending: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -811,6 +876,18 @@ function ShoppingRow({
             {item.pantry ? " · pantry staple" : ""}
           </p>
         )}
+        {item.priceCheckPending ? (
+          <p className="text-sm font-medium text-[var(--gold)]">
+            Price check requested — Muse is re-checking this at ASDA, the
+            new price will land here shortly.
+          </p>
+        ) : (
+          item.priceCheckedAt && (
+            <p className="text-sm text-[var(--dim)]">
+              ASDA price checked {fmtDateTime(item.priceCheckedAt)}
+            </p>
+          )
+        )}
         {priceError && (
           <p className="text-sm text-[var(--accent)]">{priceError}</p>
         )}
@@ -845,25 +922,36 @@ function ShoppingRow({
           </button>
         </span>
       ) : (
-        <button
-          type="button"
-          aria-label={
-            item.pricePence != null
-              ? `Price for ${item.name}: ${money(item.pricePence)}. Tap to change`
-              : `Add an ASDA price for ${item.name}`
-          }
-          onClick={() => {
-            setDraft(
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <button
+            type="button"
+            aria-label={
               item.pricePence != null
-                ? (item.pricePence / 100).toFixed(2)
-                : "",
-            );
-            setEditing(true);
-          }}
-          className="shrink-0 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm font-semibold text-[var(--gold)]"
-        >
-          {item.pricePence != null ? money(item.pricePence) : "Add price"}
-        </button>
+                ? `Price for ${item.name}: ${money(item.pricePence)}. Tap to change`
+                : `Add an ASDA price for ${item.name}`
+            }
+            onClick={() => {
+              setDraft(
+                item.pricePence != null
+                  ? (item.pricePence / 100).toFixed(2)
+                  : "",
+              );
+              setEditing(true);
+            }}
+            className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm font-semibold text-[var(--gold)]"
+          >
+            {item.pricePence != null ? money(item.pricePence) : "Add price"}
+          </button>
+          <button
+            type="button"
+            aria-label={`Refresh the ASDA price for ${item.name}`}
+            onClick={onRequestCheck}
+            disabled={item.priceCheckPending || checkPending}
+            className="rounded-full border border-[var(--border)] px-3 py-1 text-xs font-medium text-[var(--dim)] disabled:opacity-60"
+          >
+            {item.priceCheckPending ? "Checking…" : "↻ Refresh price"}
+          </button>
+        </span>
       )}
       <button
         type="button"

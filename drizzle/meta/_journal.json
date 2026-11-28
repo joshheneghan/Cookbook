@@ -22,6 +22,13 @@
       "when": 1795788606459,
       "tag": "0003_shopping_item_detail_and_pantry",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795888032296,
+      "tag": "0004_add_price_check_tracking",
+      "breakpoints": true
     }
   ]
 }

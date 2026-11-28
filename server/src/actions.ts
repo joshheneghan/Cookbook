@@ -7,6 +7,10 @@
 // Prices: shopping items carry pricePence, null until a real ASDA price is
 // supplied by the weekly price check (set_item_prices) or a manual edit in
 // the UI. Totals only ever sum priced items — prices are never guessed.
+// Price refresh: refreshWeekCost snapshots the still-to-buy total into the
+// top banner (meta week_cost_*), and requestPriceCheck flags a single item
+// and spawns a background task that re-checks it at ASDA and writes the new
+// price back through setItemPrices.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { asc, eq } from "drizzle-orm";
@@ -51,6 +55,8 @@ const shoppingItemOut = z.object({
   detail: z.string(),
   pantry: z.boolean(),
   pricePence: z.number().nullable(),
+  priceCheckedAt: z.string().nullable(),
+  priceCheckPending: z.boolean(),
   ticked: z.boolean(),
   manual: z.boolean(),
 });
@@ -59,6 +65,8 @@ const cookbookResponse = z.object({
   seeded: z.boolean(),
   weekOf: z.string().nullable(),
   weekTotalPence: z.number(),
+  weekCostPence: z.number().nullable(),
+  weekCostRefreshedAt: z.string().nullable(),
   pricesNote: z.string().nullable(),
   recipes: z.array(recipeOut),
   weekMeals: z.array(weekMealOut),
@@ -120,10 +128,51 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
         set: { value: String(weekTotalPence) },
       });
   }
+  // The refreshed "what this week will actually cost" snapshot: taken by
+  // refreshWeekCost when Josh has ticked off what he already has — the sum
+  // of the priced items still to buy at that moment. It then stays put
+  // until he refreshes again: ticking and unticking never move it, which
+  // is the point of the refresh button. Its fingerprint is the sorted ids
+  // of all priced items; if that set changes (a priced item is added or
+  // removed, a price is set on an unpriced item or cleared, the list is
+  // rebuilt) the snapshot no longer describes this list and is discarded,
+  // and the banner falls back to the full-list total until the next
+  // refresh. A price *value* changing on an already-priced item (e.g. a
+  // per-item re-check landing) does not discard it — Josh can refresh to
+  // fold the new price in.
+  const pricedIds = itemRows
+    .filter((i) => i.pricePence != null)
+    .map((i) => i.id)
+    .sort((a, b) => a - b)
+    .join(",");
+  const storedCost = metaRows.find((m) => m.key === "week_cost_pence")?.value ?? null;
+  const storedCostAt = metaRows.find((m) => m.key === "week_cost_at")?.value ?? null;
+  const storedCostIds = metaRows.find((m) => m.key === "week_cost_ids")?.value ?? null;
+  let weekCostPence: number | null = null;
+  let weekCostRefreshedAt: string | null = null;
+  if (storedCost != null && storedCostAt != null) {
+    if (storedCostIds === pricedIds) {
+      const parsed = Number.parseInt(storedCost, 10);
+      if (!Number.isNaN(parsed)) {
+        weekCostPence = parsed;
+        weekCostRefreshedAt = storedCostAt;
+      }
+    } else {
+      const clearStatements: BatchItem<"sqlite">[] = [
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_pence")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_at")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_ids")),
+      ];
+      const [cFirst, ...cRest] = clearStatements;
+      if (cFirst) await db.batch([cFirst, ...cRest]);
+    }
+  }
   return {
     seeded: recipeRows.length > 0,
     weekOf,
     weekTotalPence,
+    weekCostPence,
+    weekCostRefreshedAt,
     pricesNote,
     recipes: recipeRows.map((r) => {
       const ingredients = parseList(r.ingredients);
@@ -157,6 +206,8 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       detail: i.detail,
       pantry: i.pantry === 1,
       pricePence: i.pricePence,
+      priceCheckedAt: i.priceCheckedAt ? i.priceCheckedAt.toISOString() : null,
+      priceCheckPending: i.priceCheckRequestedAt != null,
       ticked: i.ticked === 1,
       manual: i.manual === 1,
     })),
@@ -208,6 +259,7 @@ async function rebuildShoppingFromWeek(ctx: Ctx): Promise<void> {
         detail: prev?.detail ?? "",
         pantry: prev?.pantry ?? 0,
         pricePence: prev?.pricePence ?? null,
+        priceCheckedAt: prev?.priceCheckedAt ?? null,
         ticked: prev?.ticked ?? 0,
         manual: 0,
         sortOrder: order++,
@@ -549,7 +601,11 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await db
         .update(schema.shoppingItems)
-        .set({ pricePence: args.pricePence })
+        .set({
+          pricePence: args.pricePence,
+          priceCheckedAt: new Date(),
+          priceCheckRequestedAt: null,
+        })
         .where(eq(schema.shoppingItems.id, args.id));
       ctx.invalidateQueries();
       return OK;
@@ -598,6 +654,8 @@ export const Actions = {
               pricePence: p.pricePence,
               detail,
               pantry: p.pantry != null ? (p.pantry ? 1 : 0) : item.pantry,
+              priceCheckedAt: new Date(),
+              priceCheckRequestedAt: null,
             })
             .where(eq(schema.shoppingItems.id, item.id)),
         );
@@ -607,6 +665,85 @@ export const Actions = {
       if (first) await db.batch([first, ...rest]);
       if (updated > 0) ctx.invalidateQueries();
       return { updated };
+    },
+  }),
+
+  refreshWeekCost: defineAction({
+    description: "Takes the price-refresh snapshot for the top banner: stores the sum of the priced items still to buy (unticked) as the week's dinner cost, so Josh can tick off what he already has and then refresh the headline figure. Returns the refreshed cost and when it was taken.",
+    request: z.object({}),
+    response: z.object({
+      weekCostPence: z.number(),
+      refreshedAt: z.string(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const items = await db.select().from(schema.shoppingItems);
+      const stillToBuy = items.filter((i) => i.ticked === 0 && i.pricePence != null);
+      const total = stillToBuy.reduce((sum, i) => sum + (i.pricePence ?? 0), 0);
+      // Fingerprint: every priced item's id (see loadCookbook) — ticking
+      // never changes it, so the snapshot survives ticks until refreshed.
+      const ids = items
+        .filter((i) => i.pricePence != null)
+        .map((i) => i.id)
+        .sort((a, b) => a - b)
+        .join(",");
+      const nowIso = new Date().toISOString();
+      const statements: BatchItem<"sqlite">[] = [
+        db
+          .insert(schema.meta)
+          .values({ key: "week_cost_pence", value: String(total) })
+          .onConflictDoUpdate({
+            target: schema.meta.key,
+            set: { value: String(total) },
+          }),
+        db
+          .insert(schema.meta)
+          .values({ key: "week_cost_at", value: nowIso })
+          .onConflictDoUpdate({
+            target: schema.meta.key,
+            set: { value: nowIso },
+          }),
+        db
+          .insert(schema.meta)
+          .values({ key: "week_cost_ids", value: ids })
+          .onConflictDoUpdate({
+            target: schema.meta.key,
+            set: { value: ids },
+          }),
+      ];
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      ctx.invalidateQueries();
+      return { weekCostPence: total, refreshedAt: nowIso };
+    },
+  }),
+
+  requestPriceCheck: defineAction({
+    description: "Flags one shopping list item for a fresh ASDA price check and starts a background task that looks the item up at ASDA and writes the new price back via setItemPrices. The price lands shortly after, not instantly.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true), started: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; started: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const item = (
+        await db
+          .select()
+          .from(schema.shoppingItems)
+          .where(eq(schema.shoppingItems.id, args.id))
+      )[0];
+      if (!item) throw new Error("requestPriceCheck: item not found");
+      if (item.priceCheckRequestedAt != null) return { ok: true, started: false };
+      await db
+        .update(schema.shoppingItems)
+        .set({ priceCheckRequestedAt: new Date() })
+        .where(eq(schema.shoppingItems.id, args.id));
+      const detail = item.detail ? ` Current listing on the list: ${item.detail}.` : "";
+      const dish = item.forDish ? ` It is for: ${item.forDish}.` : "";
+      const result = await ctx.agent.spawnTask(
+        `Josh tapped the price-refresh button in his Cookbook app for one shopping list item and wants its current ASDA price. Item: "${item.name}".${detail}${dish} Find this item on ASDA's website (asda.com / groceries.asda.com) and note its current price, the exact product name and the pack size. Then save it to the Cookbook by calling the setItemPrices action with one entry: id ${item.id}, the price in pence, the product name, the pack size, and whether it is a pantry staple. Only use a price you actually saw on ASDA's site — if you cannot find the item or cannot confirm a price, do not change anything and just report that. Do not message Josh about this unless the check fails completely.`,
+        { expectsAction: "setItemPrices", dedupeKey: `price-check-item-${item.id}` },
+      );
+      ctx.invalidateQueries();
+      return { ok: true, started: result.ok };
     },
   }),
 
