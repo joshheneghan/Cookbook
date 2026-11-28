@@ -907,17 +907,30 @@ export function App() {
                 </div>
               </div>
 
-              {totals.tickedCount > 0 && shopStage === "idle" && !cupboardMode && (
-                <div className="mt-4">
+              {!cupboardMode && items.length > 0 && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {totals.tickedCount > 0 && shopStage === "idle" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShopError("");
+                        setShopStage("confirm");
+                      }}
+                      className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white"
+                    >
+                      Shop finished
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
-                      setShopError("");
-                      setShopStage("confirm");
+                      setCupboardSel([]);
+                      setCupboardError("");
+                      setCupboardMode(true);
                     }}
-                    className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white"
+                    className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
                   >
-                    Shop finished
+                    Remove already in cupboard
                   </button>
                 </div>
               )}
@@ -1093,19 +1106,6 @@ export function App() {
                 >
                   Untick all
                 </button>
-                {!cupboardMode && items.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCupboardSel([]);
-                      setCupboardError("");
-                      setCupboardMode(true);
-                    }}
-                    className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
-                  >
-                    Remove already in cupboard
-                  </button>
-                )}
               </div>
               {requestCheck.error && (
                 <p className="mt-2 text-sm text-[var(--accent)]">
