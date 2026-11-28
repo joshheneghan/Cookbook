@@ -675,7 +675,9 @@ export function App() {
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <main className="mx-auto w-full max-w-5xl px-4 pb-16">
+      <main
+        className={`mx-auto w-full max-w-5xl px-4 ${cupboardMode ? "pb-36" : "pb-16"}`}
+      >
         {cookbook.isPending && (
           <p className="py-16 text-center text-[var(--dim)]">
             Opening the cookbook…
@@ -935,50 +937,58 @@ export function App() {
                 </div>
               )}
               {cupboardMode && (
-                <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
-                  <p className="font-medium">Remove already in cupboard</p>
-                  <p className="mt-1 text-sm text-[var(--dim)]">
-                    Tick everything you've already got in the cupboard, then
-                    tap Remove — those items come off the list and are
-                    remembered as in the cupboard.
-                  </p>
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => removeCupboard.mutate(cupboardSel)}
-                      disabled={
-                        cupboardSel.length === 0 || removeCupboard.isPending
-                      }
-                      className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
-                    >
-                      {removeCupboard.isPending
-                        ? "Removing…"
-                        : cupboardSel.length === 0
-                          ? "Remove selected"
-                          : `Remove ${cupboardSel.length} selected`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCupboardMode(false);
-                        setCupboardSel([]);
-                        setCupboardError("");
-                      }}
-                      className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm"
-                    >
-                      Cancel
-                    </button>
-                    <span className="text-sm text-[var(--dim)]">
-                      {cupboardSel.length}{" "}
-                      {cupboardSel.length === 1 ? "item" : "items"} selected
-                    </span>
-                  </div>
-                  {cupboardError && (
-                    <p className="mt-2 text-sm text-[var(--accent)]">
-                      {cupboardError}
+                <>
+                  <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">
+                    <p className="font-medium">Remove already in cupboard</p>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      Tick everything you've already got in the cupboard, then
+                      tap Remove in the bar at the bottom of the screen —
+                      those items come off the list and are remembered as in
+                      the cupboard.
                     </p>
-                  )}
-                </div>
+                    {cupboardError && (
+                      <p className="mt-2 text-sm text-[var(--accent)]">
+                        {cupboardError}
+                      </p>
+                    )}
+                  </div>
+                  {/* Floating action bar: stays at the bottom of the screen
+                      while selecting, so Remove is reachable without
+                      scrolling back up to the top of the list. */}
+                  <div className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-[var(--surface)] shadow-[0_-4px_16px_rgba(0,0,0,0.18)] pb-[env(safe-area-inset-bottom)]">
+                    <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-2 px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => removeCupboard.mutate(cupboardSel)}
+                        disabled={
+                          cupboardSel.length === 0 || removeCupboard.isPending
+                        }
+                        className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white disabled:opacity-60"
+                      >
+                        {removeCupboard.isPending
+                          ? "Removing…"
+                          : cupboardSel.length === 0
+                            ? "Remove selected"
+                            : `Remove ${cupboardSel.length} selected`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCupboardMode(false);
+                          setCupboardSel([]);
+                          setCupboardError("");
+                        }}
+                        className="rounded-full border border-[var(--border)] px-4 py-2 text-sm"
+                      >
+                        Cancel
+                      </button>
+                      <span className="text-sm text-[var(--dim)]">
+                        {cupboardSel.length}{" "}
+                        {cupboardSel.length === 1 ? "item" : "items"} selected
+                      </span>
+                    </div>
+                  </div>
+                </>
               )}
               {tickedItems.length > 0 && shopStage === "confirm" && !cupboardMode && (
                 <div className="mt-4 rounded-lg bg-[var(--surface-alt)] px-4 py-3">

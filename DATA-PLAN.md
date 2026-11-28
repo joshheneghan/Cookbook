@@ -110,6 +110,10 @@
 ## Update — 28 Nov 2026 ("Remove already in cupboard" moved next to "Shop finished")
 - Josh asked for the "Remove already in cupboard" button to sit next to "Shop finished". It moved from the bottom button row (with Copy list / Untick all) up to the top of the shopping list, in the same flex row as "Shop finished". The row shows whenever the list is non-empty and cupboard mode is off; "Shop finished" still only appears when something is ticked and the shop flow is idle. Client-only layout change — no behaviour, data, prices or ticks touched.
 
+## Update — 28 Nov 2026 (cupboard-mode actions float with the scroll)
+- Josh asked for the cupboard-mode "Remove selected" controls to show as a hover that moves with his scroll, so he doesn't have to scroll back up to tap Remove after working through the list.
+- The action row (Remove N selected / Cancel / "N items selected") moved out of the instruction panel at the top of the shopping list into a bar fixed to the bottom of the viewport (`fixed inset-x-0 bottom-0 z-40`, surface background, top border, upward shadow, safe-area inset padding) that is rendered only while cupboard mode is on. The instruction panel stays at the top and now points at the bar; the error message stays with the panel. The page's bottom padding grows while cupboard mode is on (pb-16 → pb-36) so the bar never covers the last content. Client-only layout change — selection, removal and cupboard tracking behaviour untouched.
+
 ## Long-term data behavior
 - **Refresh policy**: No new schedule is created by this build; the existing Monday 9am saved-recipes check and Sunday 7:30pm meal-planning check-in drive the published actions (add_recipe, set_week_plan, set_last_ate, set_item_prices). ASDA prices are only ever written by set_item_prices / manual price edit from a real ASDA check — never invented; unpriced items display without a price and are excluded from totals.
 - **Growth**: recipes grow via add_recipe (deduped on title + source_url); shopping items are rebuilt from the week plan's ingredients (deduped by normalised name, preserving existing ticks and prices) plus manual extras.
