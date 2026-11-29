@@ -19,8 +19,10 @@
 // price was last set by a price check; priceCheckRequestedAt is set when
 // Josh taps the per-item refresh button and cleared when the fresh price
 // lands.
-// meta: small key/value state (current week_of, the stored week total, and
-// the last refreshed "what this week will actually cost" snapshot).
+// meta: small key/value state (current week_of, and the week's dinner-cost
+// total: week_total_pence, generated when the week plan is set and fixed
+// for the week, with week_total_stale marking that the current plan's
+// pricing is still landing and price writes should re-settle it).
 
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 

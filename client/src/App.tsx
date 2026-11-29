@@ -726,10 +726,6 @@ export function App() {
     }) => await api.updateShoppingItem(v),
     onSuccess: invalidate,
   });
-  const refreshCost = useMutation({
-    mutationFn: async () => await api.refreshWeekCost({}),
-    onSuccess: invalidate,
-  });
   const finishShop = useMutation({
     mutationFn: async (v: { paidPence: number }) =>
       await api.finishShop(v),
@@ -1211,7 +1207,10 @@ export function App() {
 
             {page === "home" && (
               <>
-            {/* This week's dinner cost — headline figure with price refresh */}
+            {/* This week's dinner cost — the total generated when the
+                week's meals were agreed. It is fixed for the week: it
+                only changes if a meal in the plan is swapped, added or
+                removed, and there is no refresh button. */}
             <section
               aria-label="Cost of this week's dinners"
               className="pt-5"
@@ -1220,52 +1219,16 @@ export function App() {
                 <p className="text-sm font-medium tracking-wide text-[var(--dim)] uppercase">
                   This is how much your dinner will cost this week
                 </p>
-                {data.weekCostPence != null ? (
-                  <>
-                    <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
-                      {money(data.weekCostPence)}
-                    </p>
-                    <p className="mt-1 text-sm text-[var(--dim)]">
-                      After ticking off what you already have — refreshed{" "}
-                      {fmtDateTime(data.weekCostRefreshedAt)}. The whole list
-                      comes to {money(data.weekTotalPence)}.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
-                      {money(data.weekTotalPence)}
-                    </p>
-                    <p className="mt-1 text-sm text-[var(--dim)]">
-                      {items.length === 0
-                        ? data.weekTotalPence > 0
-                          ? "This week's shop is finished and the list is clear — this is what the week's dinners came to. The figure stays here until next week's list is priced."
-                          : "Nothing on the shopping list yet — once this week's dishes are planned and priced at ASDA, the total lands here."
-                        : `${totals.priced} of ${items.length} items priced at ASDA${
-                            totals.priced < items.length
-                              ? " — the total grows as the rest get priced"
-                              : ""
-                          }. Tick off what you already have on the Shopping list, then refresh the price to see what the week will actually cost.`}
-                    </p>
-                  </>
-                )}
-                <>
-                  <button
-                    type="button"
-                    onClick={() => refreshCost.mutate()}
-                    disabled={refreshCost.isPending}
-                    className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white disabled:opacity-60"
-                  >
-                    {refreshCost.isPending
-                      ? "Refreshing…"
-                      : "↻ Refresh price"}
-                  </button>
-                  {refreshCost.error && (
-                    <p className="mt-2 text-sm text-[var(--accent)]">
-                      {refreshCost.error.message}
-                    </p>
-                  )}
-                </>
+                <p className="mt-1 font-serif text-5xl font-semibold text-[var(--accent)]">
+                  {money(data.weekTotalPence)}
+                </p>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {items.length === 0
+                    ? data.weekTotalPence > 0
+                      ? "This week's shop is finished and the list is clear — this is what the week's dinners came to. The total was set when the week's meals were agreed and stays here until next week's meals are agreed."
+                      : "Nothing on the shopping list yet — once this week's dishes are agreed and priced at ASDA, the total lands here and stays put for the week."
+                    : `${totals.priced} of ${items.length} items priced at ASDA. Set when this week's meals were agreed — it stays exactly here while you shop, and only changes if a meal in the plan is swapped, added or removed.`}
+                </p>
               </div>
             </section>
 
