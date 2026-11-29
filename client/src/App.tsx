@@ -1238,7 +1238,9 @@ export function App() {
                     </p>
                     <p className="mt-1 text-sm text-[var(--dim)]">
                       {items.length === 0
-                        ? "Nothing on the shopping list yet — once this week's dishes are planned and priced at ASDA, the total lands here."
+                        ? data.weekTotalPence > 0
+                          ? "This week's shop is finished and the list is clear — this is what the week's dinners came to. The figure stays here until next week's list is priced."
+                          : "Nothing on the shopping list yet — once this week's dishes are planned and priced at ASDA, the total lands here."
                         : `${totals.priced} of ${items.length} items priced at ASDA${
                             totals.priced < items.length
                               ? " — the total grows as the rest get priced"
@@ -1247,25 +1249,23 @@ export function App() {
                     </p>
                   </>
                 )}
-                {items.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => refreshCost.mutate()}
-                      disabled={refreshCost.isPending}
-                      className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white disabled:opacity-60"
-                    >
-                      {refreshCost.isPending
-                        ? "Refreshing…"
-                        : "↻ Refresh price"}
-                    </button>
-                    {refreshCost.error && (
-                      <p className="mt-2 text-sm text-[var(--accent)]">
-                        {refreshCost.error.message}
-                      </p>
-                    )}
-                  </>
-                )}
+                <>
+                  <button
+                    type="button"
+                    onClick={() => refreshCost.mutate()}
+                    disabled={refreshCost.isPending}
+                    className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white disabled:opacity-60"
+                  >
+                    {refreshCost.isPending
+                      ? "Refreshing…"
+                      : "↻ Refresh price"}
+                  </button>
+                  {refreshCost.error && (
+                    <p className="mt-2 text-sm text-[var(--accent)]">
+                      {refreshCost.error.message}
+                    </p>
+                  )}
+                </>
               </div>
             </section>
 

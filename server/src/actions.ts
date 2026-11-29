@@ -1170,17 +1170,33 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
   // ticked or not. Ticking an item off never changes it — it only moves
   // the still-to-buy figure. It is stored in meta (week_total_pence) so
   // the headline figure is a saved value, refreshed here whenever the
-  // priced items themselves change.
-  const weekTotalPence = itemRows.reduce((sum, i) => sum + (i.pricePence ?? 0), 0);
+  // priced items themselves change. Finishing a shop deletes the bought
+  // lines, so once the list carries no priced items at all the live sum
+  // says nothing about the week: the stored figure stands instead of
+  // collapsing to £0 (setWeekPlan clears it when a new week is planned,
+  // so a new week never inherits the old week's figure).
+  const pricedRows = itemRows.filter((i) => i.pricePence != null);
+  const liveTotalPence = pricedRows.reduce(
+    (sum, i) => sum + (i.pricePence ?? 0),
+    0,
+  );
   const storedTotal = metaRows.find((m) => m.key === "week_total_pence")?.value ?? null;
-  if (storedTotal !== String(weekTotalPence)) {
-    await db
-      .insert(schema.meta)
-      .values({ key: "week_total_pence", value: String(weekTotalPence) })
-      .onConflictDoUpdate({
-        target: schema.meta.key,
-        set: { value: String(weekTotalPence) },
-      });
+  let weekTotalPence: number;
+  if (pricedRows.length > 0) {
+    weekTotalPence = liveTotalPence;
+    if (storedTotal !== String(liveTotalPence)) {
+      await db
+        .insert(schema.meta)
+        .values({ key: "week_total_pence", value: String(liveTotalPence) })
+        .onConflictDoUpdate({
+          target: schema.meta.key,
+          set: { value: String(liveTotalPence) },
+        });
+    }
+  } else {
+    const parsedStored =
+      storedTotal != null ? Number.parseInt(storedTotal, 10) : NaN;
+    weekTotalPence = Number.isNaN(parsedStored) ? 0 : parsedStored;
   }
   // The refreshed "what this week will actually cost" snapshot: taken by
   // refreshWeekCost when Josh has ticked off what he already has — the sum
@@ -2364,6 +2380,29 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const items = await db.select().from(schema.shoppingItems);
+      const nowIso = new Date().toISOString();
+      if (!items.some((i) => i.pricePence != null)) {
+        // Nothing priced on the list to snapshot — e.g. the shop is
+        // finished and the list is clear. Refreshing settles the banner
+        // back on the week's stored total (clearing any stale snapshot)
+        // rather than snapping the week's dinner cost to £0.
+        const metaRows = await db.select().from(schema.meta);
+        const stored =
+          metaRows.find((m) => m.key === "week_total_pence")?.value ?? null;
+        const parsed = stored != null ? Number.parseInt(stored, 10) : NaN;
+        const clearStatements: BatchItem<"sqlite">[] = [
+          db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_pence")),
+          db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_at")),
+          db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_ids")),
+        ];
+        const [cFirst, ...cRest] = clearStatements;
+        if (cFirst) await db.batch([cFirst, ...cRest]);
+        ctx.invalidateQueries();
+        return {
+          weekCostPence: Number.isNaN(parsed) ? 0 : parsed,
+          refreshedAt: nowIso,
+        };
+      }
       const total = items.reduce((sum, i) => sum + remainingPenceOf(i), 0);
       // Fingerprint: every priced item's id (see loadCookbook) — ticking
       // never changes it, so the snapshot survives ticks until refreshed.
@@ -2372,7 +2411,6 @@ export const Actions = {
         .map((i) => i.id)
         .sort((a, b) => a - b)
         .join(",");
-      const nowIso = new Date().toISOString();
       const statements: BatchItem<"sqlite">[] = [
         db
           .insert(schema.meta)
@@ -2400,6 +2438,69 @@ export const Actions = {
       if (first) await db.batch([first, ...rest]);
       ctx.invalidateQueries();
       return { weekCostPence: total, refreshedAt: nowIso };
+    },
+  }),
+
+  restoreWeekTotal: defineAction({
+    description: "One-off repair for the finished-shop bug that wiped the banner's week total: when the shopping list is empty and the stored week dinner-cost total is missing or £0, restores it from the most recent finished shop — its estimated total is the sum of the ASDA prices of the items that were on the list — after checking the shop's item snapshot sums to the same figure, and clears any stale refresh snapshot. Changes nothing when the list is non-empty, a non-zero total is already stored, or no finished shop checks out.",
+    request: z.object({}),
+    response: z.object({
+      restored: z.boolean(),
+      weekTotalPence: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const items = await db.select().from(schema.shoppingItems);
+      const metaRows = await db.select().from(schema.meta);
+      const stored =
+        metaRows.find((m) => m.key === "week_total_pence")?.value ?? null;
+      const parsedStored = stored != null ? Number.parseInt(stored, 10) : NaN;
+      const currentTotal = Number.isNaN(parsedStored) ? 0 : parsedStored;
+      if (items.length > 0 || currentTotal > 0) {
+        return { restored: false, weekTotalPence: currentTotal };
+      }
+      const shopRows = await db
+        .select()
+        .from(schema.shops)
+        .orderBy(desc(schema.shops.finishedAt), desc(schema.shops.id));
+      const latest = shopRows[0];
+      if (!latest || latest.estimatedPence <= 0) {
+        return { restored: false, weekTotalPence: 0 };
+      }
+      // Only restore a figure the shop's own item snapshot backs up:
+      // the snapshot's priced lines must sum to the shop's estimated
+      // total, so the restored week total is the app's own record of
+      // what the list came to, never a guess.
+      const snapshot = await db
+        .select()
+        .from(schema.shopItems)
+        .where(eq(schema.shopItems.shopId, latest.id));
+      const snapshotTotal = snapshot.reduce(
+        (sum, i) => sum + (i.pricePence ?? 0),
+        0,
+      );
+      if (snapshot.length === 0 || snapshotTotal !== latest.estimatedPence) {
+        return { restored: false, weekTotalPence: 0 };
+      }
+      const statements: BatchItem<"sqlite">[] = [
+        db
+          .insert(schema.meta)
+          .values({
+            key: "week_total_pence",
+            value: String(latest.estimatedPence),
+          })
+          .onConflictDoUpdate({
+            target: schema.meta.key,
+            set: { value: String(latest.estimatedPence) },
+          }),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_pence")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_at")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_ids")),
+      ];
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      ctx.invalidateQueries();
+      return { restored: true, weekTotalPence: latest.estimatedPence };
     },
   }),
 
@@ -2902,6 +3003,16 @@ export const Actions = {
           .insert(schema.meta)
           .values({ key: "week_of", value: args.weekOf })
           .onConflictDoUpdate({ target: schema.meta.key, set: { value: args.weekOf } }),
+        // A wholesale new plan starts a new week's costing: clear the
+        // stored dinner-cost total and any refresh snapshot, so last
+        // week's figure can't carry over. The rebuilt list re-earns a
+        // total as its items are priced (the rebuild preserves prices
+        // for lines that carry over, so a re-plan of the same dishes
+        // recomputes the total on the next read).
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_total_pence")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_pence")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_at")),
+        db.delete(schema.meta).where(eq(schema.meta.key, "week_cost_ids")),
         ...args.meals.map((m, i) =>
           db.insert(schema.weekMeals).values({
             recipeId: byTitle.get(m.title.toLowerCase()) ?? null,
