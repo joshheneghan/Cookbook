@@ -1151,6 +1151,86 @@ async function rebuildShoppingFromWeek(ctx: Ctx): Promise<void> {
   if (first) await db.batch([first, ...rest]);
 }
 
+// --- Cupboard build-out from Josh's photos (29 Nov 2026) --------------
+// Josh sent six photos of his fridge and cupboards on 29 November 2026
+// (workspace/user/files/27397_0_thnb.jpg fridge shelves,
+// 27398_1_jinw.jpg fridge door, 27399_2_jv5n.jpg snacks cupboard,
+// 27400_3_ndjq.jpg flour cupboard, 27401_4_qwgc.jpg pantry cupboard,
+// 27402_5_5q38.jpg pasta and cereal cupboard) and asked for the food
+// and drink items actually visible in them to be added to the cupboard
+// tracker. Only items identified with reasonable confidence from a
+// legible label or an unmistakable appearance are listed here.
+// Deliberately left out: the takeaway bag, non-food items (the Body
+// Shop face mask in the fridge, wooden skewers, bottles whose contents
+// could not be identified), anything too obscured to name, and items
+// already tracked (pesto, spaghetti, Dijon mustard, stock, garlic,
+// sun-dried tomatoes, onion, salt, black pepper and caster sugar are
+// already in the cupboard, so the mustard, stock cubes, red onions and
+// sugar in the photos do not duplicate them — the classic mustard and
+// Silver Spoon sugar below are different items from the Dijon mustard
+// and caster sugar already tracked, keyed accordingly). Amounts are
+// recorded only where the pack size is legible in a photo. itemKey is
+// the canonical key the shopping-list hints match on (the same key
+// parseIngredient would produce for the plain ingredient name), which
+// is plainer than the display name for a few branded items (the
+// Prymat classic mustard keys as "mustard", the UHT semi-skimmed milk
+// as "milk", the strong white bread flour as "bread flour").
+const PHOTO_CUPBOARD_ITEMS: {
+  name: string;
+  itemKey: string;
+  qty: number | null;
+  unit: string;
+}[] = [
+  // Fridge shelves (27397)
+  { name: "Oyster sauce", itemKey: "oyster sauce", qty: null, unit: "" },
+  { name: "Classic mustard", itemKey: "mustard", qty: null, unit: "" },
+  { name: "270 g chipotle mayonnaise", itemKey: "chipotle mayonnaise", qty: 270, unit: "g" },
+  { name: "Grated cheese", itemKey: "grated cheese", qty: null, unit: "" },
+  { name: "Apple sauce", itemKey: "apple sauce", qty: null, unit: "" },
+  { name: "Gochujang", itemKey: "gochujang", qty: null, unit: "" },
+  { name: "125 g butter", itemKey: "butter", qty: 125, unit: "g" },
+  { name: "Garlic & herb soft cheese", itemKey: "garlic herb soft cheese", qty: null, unit: "" },
+  { name: "Coca-Cola", itemKey: "coca-cola", qty: null, unit: "" },
+  // Fridge door (27398)
+  { name: "150 ml soy sauce", itemKey: "soy sauce", qty: 150, unit: "ml" },
+  { name: "350 g sweet chilli sauce", itemKey: "sweet chilli sauce", qty: 350, unit: "g" },
+  { name: "Caesar dressing", itemKey: "caesar dressing", qty: null, unit: "" },
+  { name: "Hot pepper sauce", itemKey: "hot pepper sauce", qty: null, unit: "" },
+  { name: "UHT semi-skimmed milk", itemKey: "milk", qty: null, unit: "" },
+  // Snacks cupboard (27399)
+  { name: "Hot salsa", itemKey: "salsa", qty: null, unit: "" },
+  { name: "120 g strawberry sweets", itemKey: "strawberry sweet", qty: 120, unit: "g" },
+  { name: "Lettuce", itemKey: "lettuce", qty: null, unit: "" },
+  { name: "Smarties", itemKey: "smarty", qty: null, unit: "" },
+  // Flour cupboard (27400)
+  { name: "Olive oil", itemKey: "olive oil", qty: null, unit: "" },
+  { name: "Tomato purée", itemKey: "tomato puree", qty: null, unit: "" },
+  { name: "Crispy fried onions", itemKey: "crispy fried onion", qty: null, unit: "" },
+  { name: "568 ml vinegar", itemKey: "vinegar", qty: 568, unit: "ml" },
+  { name: "Strong white bread flour", itemKey: "bread flour", qty: null, unit: "" },
+  { name: "Plain flour", itemKey: "plain flour", qty: null, unit: "" },
+  { name: "1500 g self-raising flour", itemKey: "self-raising flour", qty: 1500, unit: "g" },
+  // Pantry cupboard (27401)
+  { name: "Tuna", itemKey: "tuna", qty: null, unit: "" },
+  { name: "Chopped ginger", itemKey: "ginger", qty: null, unit: "" },
+  { name: "1000 g rice", itemKey: "rice", qty: 1000, unit: "g" },
+  { name: "150 ml rice vinegar", itemKey: "rice vinegar", qty: 150, unit: "ml" },
+  { name: "200 g gravy granules", itemKey: "gravy granule", qty: 200, unit: "g" },
+  { name: "Croutons", itemKey: "crouton", qty: null, unit: "" },
+  { name: "Sugar", itemKey: "sugar", qty: null, unit: "" },
+  { name: "Cornflakes", itemKey: "cornflake", qty: null, unit: "" },
+  { name: "Coco Pops", itemKey: "coco pop", qty: null, unit: "" },
+  { name: "Love Corn snack packs", itemKey: "love corn snack pack", qty: null, unit: "" },
+  { name: "Weetabix", itemKey: "weetabix", qty: null, unit: "" },
+  // Pasta and cereal cupboard (27402)
+  { name: "Lasagne sheets", itemKey: "lasagne sheet", qty: null, unit: "" },
+  { name: "Pasta shells", itemKey: "pasta shell", qty: null, unit: "" },
+  { name: "500 g rigatoni", itemKey: "rigatoni", qty: 500, unit: "g" },
+  { name: "Porridge oats", itemKey: "porridge oat", qty: null, unit: "" },
+  { name: "720 g wheat biscuits", itemKey: "wheat biscuit", qty: 720, unit: "g" },
+  { name: "Kellogg's variety pack", itemKey: "kellogg's variety pack", qty: null, unit: "" },
+];
+
 const okResponse = z.object({ ok: z.literal(true) });
 type OkResponse = z.infer<typeof okResponse>;
 const OK: OkResponse = { ok: true };
@@ -1664,6 +1744,48 @@ export const Actions = {
         .where(eq(schema.cupboardItems.id, args.id));
       ctx.invalidateQueries();
       return OK;
+    },
+  }),
+
+  seedCupboardFromPhotos: defineAction({
+    description: "Adds the food and drink items identified in the six fridge and cupboard photos Josh sent on 29 November 2026 to the cupboard tracker, each recorded with source \"photos\" and a note saying it was seen in those photos, dated 29 November 2026. Only items not already tracked are inserted — existing cupboard entries (and any corrections Josh has made to them) are never overwritten, and the shopping list, week plan, recipes and prices are untouched. Idempotent.",
+    request: z.object({}),
+    response: z.object({
+      added: z.number(),
+      skipped: z.number(),
+      total: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const existing = await db.select().from(schema.cupboardItems);
+      const known = new Set(existing.map((c) => c.itemKey));
+      const missing = PHOTO_CUPBOARD_ITEMS.filter(
+        (i) => !known.has(i.itemKey),
+      );
+      // The photos were taken and sent on 29 November 2026, so the
+      // entries are dated then (midday, Europe/London) whatever day
+      // this runs.
+      const seenAt = new Date("2026-11-29T12:00:00.000Z");
+      const statements: BatchItem<"sqlite">[] = missing.map((i) =>
+        db.insert(schema.cupboardItems).values({
+          itemKey: i.itemKey,
+          name: i.name,
+          qty: i.qty,
+          unit: i.unit,
+          status: "have",
+          source: "photos",
+          note: "Seen in the cupboard photos you sent on 29 November 2026.",
+          updatedAt: seenAt,
+        }),
+      );
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      if (missing.length > 0) ctx.invalidateQueries();
+      return {
+        added: missing.length,
+        skipped: PHOTO_CUPBOARD_ITEMS.length - missing.length,
+        total: existing.length + missing.length,
+      };
     },
   }),
 

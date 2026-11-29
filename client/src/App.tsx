@@ -103,6 +103,8 @@ function cupboardBasis(source: string): string {
       return "Bought in a finished shop";
     case "manual":
       return "You set this";
+    case "photos":
+      return "Seen in your cupboard photos on 29 November 2026";
     default:
       return "Noted";
   }
@@ -119,6 +121,8 @@ function cupboardHintText(hint: { source: string; updatedAt: string }): string {
       return `You said on ${day} that you already had some of this — it may still be in the cupboard.`;
     case "manual":
       return `You marked this as in the cupboard on ${day}.`;
+    case "photos":
+      return `Seen in your cupboard photos on ${day} — you may still have some in the cupboard.`;
     default:
       return `You ticked this off on ${day} — taken as already in the cupboard.`;
   }
@@ -1434,8 +1438,9 @@ export function App() {
                 <>
                   <p className="mt-1 text-sm text-[var(--dim)]">
                     Guesses from what you tick off, remove as in the
-                    cupboard, and buy. Wrong? Tap "Used up" when something's
-                    gone — it learns from that too.
+                    cupboard, and buy, plus what was seen in the cupboard
+                    photos you sent on 29 November 2026. Wrong? Tap "Used
+                    up" when something's gone — it learns from that too.
                   </p>
                   {cupboard.filter((c) => c.status === "have").length > 0 && (
                     <ul className="mt-2 divide-y divide-[var(--border)]">
