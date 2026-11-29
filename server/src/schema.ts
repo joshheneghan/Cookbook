@@ -98,6 +98,53 @@ export const shops = sqliteTable("shops", {
   pricedCount: integer("priced_count").notNull(),
 });
 
+// shopItems: the items a finished shop actually consisted of — a
+// snapshot of the ticked shopping-list lines taken by finishShop at the
+// moment the shop is finished (name, ASDA product detail, and the app's
+// stored ASDA price). Shops finished before this table existed have no
+// snapshot rows; their history entry shows counts and totals only.
+export const shopItems = sqliteTable("shop_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  shopId: integer("shop_id").notNull(),
+  name: text("name").notNull(),
+  detail: text("detail").notNull().default(""),
+  pricePence: integer("price_pence"),
+});
+
+// receipts: a receipt photo Josh uploaded, read line by line by vision
+// inference in the uploadReceipt action. shopId is null while the shop
+// is still in progress (he uploads the receipt before tapping "Shop
+// finished"); finishShop then attaches the open receipt to the shop it
+// creates. imageKey is the receipt photo's blob key ("" if the photo
+// could not be stored). totalPence is the receipt's own printed total,
+// null when it could not be read — never derived or guessed.
+export const receipts = sqliteTable("receipts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  shopId: integer("shop_id"),
+  shopName: text("shop_name").notNull().default(""),
+  imageKey: text("image_key").notNull().default(""),
+  totalPence: integer("total_pence"),
+  uploadedAt: integer("uploaded_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// receiptLines: one row per item line read from a receipt — the name as
+// printed, the quantity bought, and the total price charged for that
+// line, all as read from the photo. matchedItemId links the line to the
+// shopping-list item it was matched against: a live shopping_items id
+// while the receipt is open (shopId null), a shop_items snapshot id
+// once attached to a finished shop. The match is automatic on upload
+// and Josh can correct it in the app (setReceiptLineMatch).
+export const receiptLines = sqliteTable("receipt_lines", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  receiptId: integer("receipt_id").notNull(),
+  name: text("name").notNull(),
+  qty: real("qty").notNull().default(1),
+  pricePence: integer("price_pence").notNull(),
+  matchedItemId: integer("matched_item_id"),
+});
+
 export const cupboardItems = sqliteTable("cupboard_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   itemKey: text("item_key").notNull().unique(),

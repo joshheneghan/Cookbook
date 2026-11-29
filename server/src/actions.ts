@@ -51,9 +51,21 @@
 // its basis and can be corrected in the app (Used up / Still have it /
 // Forget), and a shopping-list line whose item is believed to be in the
 // cupboard carries a hint saying so.
+//
+// Receipts: Josh can upload a photo of a shop's receipt (uploadReceipt)
+// before finishing the shop. Vision inference reads the lines off the
+// photo — the only source of receipt data; nothing is invented — and
+// each line is matched against the shopping list so the Shops page can
+// show what was on the list and bought, what was on the list and not
+// bought, what was bought but not on the list, and how the price
+// actually paid compares with the app's ASDA price. finishShop
+// snapshots the ticked items into shop_items and attaches the open
+// receipt to the shop it creates, so the comparison survives the list
+// being cleared. Receipt lines across shops are the price history:
+// what Josh actually paid for an item, shop by shop.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, isNull } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import {
@@ -137,6 +149,46 @@ const cupboardOut = z.object({
   updatedAt: z.string(),
 });
 
+// One item of a shop as the comparison sees it: a snapshot row of a
+// finished shop, or a live shopping-list line for the receipt of the
+// shop still in progress. `id` is the id receipt lines match against.
+const shopItemOut = z.object({
+  id: z.number(),
+  name: z.string(),
+  detail: z.string(),
+  pricePence: z.number().nullable(),
+});
+
+// One line read from a receipt, with its match against the list:
+// matchedName / listPricePence describe the list item it was matched
+// to, and priceDiffPence is what was actually paid minus the app's
+// ASDA price for that item (null when either side has no price).
+const receiptLineOut = z.object({
+  id: z.number(),
+  name: z.string(),
+  qty: z.number(),
+  pricePence: z.number(),
+  matchedItemId: z.number().nullable(),
+  matchedName: z.string().nullable(),
+  listPricePence: z.number().nullable(),
+  priceDiffPence: z.number().nullable(),
+});
+
+// A receipt and everything the comparison needs: the lines read from
+// the photo and the list items they are compared against (the live
+// list while the shop is in progress, the shop's snapshot after).
+const receiptOut = z.object({
+  id: z.number(),
+  shopId: z.number().nullable(),
+  shopName: z.string(),
+  uploadedAt: z.string(),
+  totalPence: z.number().nullable(),
+  linesTotalPence: z.number(),
+  imageUrl: z.string().nullable(),
+  listItems: z.array(shopItemOut),
+  lines: z.array(receiptLineOut),
+});
+
 const shopOut = z.object({
   id: z.number(),
   finishedAt: z.string(),
@@ -144,6 +196,8 @@ const shopOut = z.object({
   paidPence: z.number(),
   itemCount: z.number(),
   pricedCount: z.number(),
+  items: z.array(shopItemOut),
+  receipt: receiptOut.nullable(),
 });
 
 const cookbookResponse = z.object({
@@ -157,6 +211,9 @@ const cookbookResponse = z.object({
   weekMeals: z.array(weekMealOut),
   shoppingItems: z.array(shoppingItemOut),
   shops: z.array(shopOut),
+  // The receipt uploaded for the shop still in progress, if any. It
+  // attaches to the shop record when Josh finishes the shop.
+  openReceipt: receiptOut.nullable(),
   cupboard: z.array(cupboardOut),
 });
 
@@ -735,17 +792,192 @@ async function noteBought(ctx: Ctx, row: ShoppingRow): Promise<void> {
   });
 }
 
+// --- Receipts -------------------------------------------------------
+// A receipt line's name as printed ("ASDA Semi Skimmed Milk 4 Pints")
+// and a shopping-list line ("5 onions", ASDA detail "ASDA Onions 1kg")
+// meet on the same canonical key the rest of the app uses: pack sizes,
+// bare quantities and unit words are stripped first, then itemKeyOf
+// canonicalises and singularises what is left.
+
+function receiptKeyOf(text: string): string {
+  const cleaned = text
+    .replace(
+      /\b\d+(?:\.\d+)?\s*(?:g|kg|ml|l|cl|pints?|tbsp|tsp|pack)\b/gi,
+      " ",
+    )
+    .replace(/\b\d+\b/g, " ");
+  return itemKeyOf(cleaned);
+}
+
+function keyTokens(key: string): Set<string> {
+  return new Set(key.split(" ").filter(Boolean));
+}
+
+// How alike two item keys are: the share of the larger key's words that
+// appear in both. 1 is the same words; a receipt line matches a list
+// item at 0.5 or better.
+function matchScore(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const t of a) if (b.has(t)) shared++;
+  if (shared === 0) return 0;
+  return shared / Math.max(a.size, b.size);
+}
+
+// Greedy one-to-one matching of receipt lines to list items: the
+// strongest pairings are claimed first, and each list item can be
+// claimed by only one receipt line. Returns receipt line index ->
+// list item id.
+function matchReceiptLines(
+  lineNames: string[],
+  listItems: { id: number; name: string; detail: string }[],
+): Map<number, number> {
+  const itemTokens = listItems.map((i) => ({
+    id: i.id,
+    tokens: keyTokens(receiptKeyOf(`${i.name} ${i.detail}`)),
+  }));
+  const pairs: { line: number; itemId: number; score: number }[] = [];
+  lineNames.forEach((name, line) => {
+    const tokens = keyTokens(receiptKeyOf(name));
+    for (const item of itemTokens) {
+      const score = matchScore(tokens, item.tokens);
+      if (score >= 0.5) pairs.push({ line, itemId: item.id, score });
+    }
+  });
+  pairs.sort((a, b) => b.score - a.score);
+  const usedLines = new Set<number>();
+  const usedItems = new Set<number>();
+  const matches = new Map<number, number>();
+  for (const p of pairs) {
+    if (usedLines.has(p.line) || usedItems.has(p.itemId)) continue;
+    usedLines.add(p.line);
+    usedItems.add(p.itemId);
+    matches.set(p.line, p.itemId);
+  }
+  return matches;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+type ReceiptRow = typeof schema.receipts.$inferSelect;
+type ReceiptLineRow = typeof schema.receiptLines.$inferSelect;
+type ListSideItem = {
+  id: number;
+  name: string;
+  detail: string;
+  pricePence: number | null;
+};
+
+// Shape one receipt for the client: its lines with their matches
+// resolved against the list side they belong to.
+async function receiptOutFor(
+  ctx: Ctx,
+  receipt: ReceiptRow,
+  lines: ReceiptLineRow[],
+  listItems: ListSideItem[],
+): Promise<z.infer<typeof receiptOut>> {
+  const byId = new Map(listItems.map((i) => [i.id, i]));
+  return {
+    id: receipt.id,
+    shopId: receipt.shopId,
+    shopName: receipt.shopName,
+    uploadedAt: receipt.uploadedAt.toISOString(),
+    totalPence: receipt.totalPence,
+    linesTotalPence: lines.reduce((sum, l) => sum + l.pricePence, 0),
+    imageUrl: receipt.imageKey
+      ? await ctx.blobs.getUrl(receipt.imageKey)
+      : null,
+    listItems,
+    lines: lines.map((l) => {
+      const item =
+        l.matchedItemId != null ? byId.get(l.matchedItemId) : undefined;
+      return {
+        id: l.id,
+        name: l.name,
+        qty: l.qty,
+        pricePence: l.pricePence,
+        matchedItemId: l.matchedItemId,
+        matchedName: item?.name ?? null,
+        listPricePence: item?.pricePence ?? null,
+        priceDiffPence:
+          item != null && item.pricePence != null
+            ? l.pricePence - item.pricePence
+            : null,
+      };
+    }),
+  };
+}
+
 async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
   const db = ctx.db<typeof schema>();
-  const [recipeRows, weekRows, itemRows, metaRows, shopRows, cupboardRows] =
-    await Promise.all([
-      db.select().from(schema.recipes).orderBy(asc(schema.recipes.title)),
-      db.select().from(schema.weekMeals).orderBy(asc(schema.weekMeals.sortOrder), asc(schema.weekMeals.id)),
-      db.select().from(schema.shoppingItems).orderBy(asc(schema.shoppingItems.ticked), asc(schema.shoppingItems.sortOrder), asc(schema.shoppingItems.id)),
-      db.select().from(schema.meta),
-      db.select().from(schema.shops).orderBy(desc(schema.shops.finishedAt), desc(schema.shops.id)),
-      db.select().from(schema.cupboardItems).orderBy(desc(schema.cupboardItems.updatedAt), desc(schema.cupboardItems.id)),
-    ]);
+  const [
+    recipeRows,
+    weekRows,
+    itemRows,
+    metaRows,
+    shopRows,
+    cupboardRows,
+    shopItemRows,
+    receiptRows,
+    receiptLineRows,
+  ] = await Promise.all([
+    db.select().from(schema.recipes).orderBy(asc(schema.recipes.title)),
+    db.select().from(schema.weekMeals).orderBy(asc(schema.weekMeals.sortOrder), asc(schema.weekMeals.id)),
+    db.select().from(schema.shoppingItems).orderBy(asc(schema.shoppingItems.ticked), asc(schema.shoppingItems.sortOrder), asc(schema.shoppingItems.id)),
+    db.select().from(schema.meta),
+    db.select().from(schema.shops).orderBy(desc(schema.shops.finishedAt), desc(schema.shops.id)),
+    db.select().from(schema.cupboardItems).orderBy(desc(schema.cupboardItems.updatedAt), desc(schema.cupboardItems.id)),
+    db.select().from(schema.shopItems).orderBy(asc(schema.shopItems.id)),
+    db.select().from(schema.receipts).orderBy(desc(schema.receipts.uploadedAt), desc(schema.receipts.id)),
+    db.select().from(schema.receiptLines).orderBy(asc(schema.receiptLines.id)),
+  ]);
+  // Receipts grouped for the Shops page: each finished shop carries its
+  // item snapshot and its receipt (compared against that snapshot);
+  // the receipt with no shop yet is the open one, compared against the
+  // live shopping list.
+  const shopItemsByShop = new Map<number, ListSideItem[]>();
+  for (const row of shopItemRows) {
+    const item: ListSideItem = {
+      id: row.id,
+      name: row.name,
+      detail: row.detail,
+      pricePence: row.pricePence,
+    };
+    const arr = shopItemsByShop.get(row.shopId);
+    if (arr) arr.push(item);
+    else shopItemsByShop.set(row.shopId, [item]);
+  }
+  const linesByReceipt = new Map<number, ReceiptLineRow[]>();
+  for (const line of receiptLineRows) {
+    const arr = linesByReceipt.get(line.receiptId);
+    if (arr) arr.push(line);
+    else linesByReceipt.set(line.receiptId, [line]);
+  }
+  const liveListSide: ListSideItem[] = itemRows.map((i) => ({
+    id: i.id,
+    name: i.name,
+    detail: i.detail,
+    pricePence: i.pricePence,
+  }));
+  const receiptByShop = new Map<number, z.infer<typeof receiptOut>>();
+  let openReceipt: z.infer<typeof receiptOut> | null = null;
+  for (const receipt of receiptRows) {
+    const out = await receiptOutFor(
+      ctx,
+      receipt,
+      linesByReceipt.get(receipt.id) ?? [],
+      receipt.shopId != null
+        ? (shopItemsByShop.get(receipt.shopId) ?? [])
+        : liveListSide,
+    );
+    if (receipt.shopId != null) receiptByShop.set(receipt.shopId, out);
+    else if (openReceipt == null) openReceipt = out;
+  }
   // Cupboard hints: a still-to-buy line whose item is believed to be in
   // the cupboard (and for which no already-have amount has been recorded
   // on the line itself) carries the belief's basis, so Josh can check
@@ -881,7 +1113,10 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       paidPence: s.paidPence,
       itemCount: s.itemCount,
       pricedCount: s.pricedCount,
+      items: shopItemsByShop.get(s.id) ?? [],
+      receipt: receiptByShop.get(s.id) ?? null,
     })),
+    openReceipt,
     // Believed-in-the-cupboard first, then taken-as-used-up, each newest
     // first (the query already orders by updatedAt desc).
     cupboard: [
@@ -2033,7 +2268,7 @@ export const Actions = {
   }),
 
   finishShop: defineAction({
-    description: "Finishes a shop: records it in the shop history — the estimated total being the sum of the stored ASDA prices of the items currently ticked off, against the amount Josh says he actually paid (paidPence) — then deletes every ticked item from the shopping list. Unticked and partly ticked items stay. Fails when nothing is ticked.",
+    description: "Finishes a shop: records it in the shop history — the estimated total being the sum of the stored ASDA prices of the items currently ticked off, against the amount Josh says he actually paid (paidPence) — snapshots the ticked items into the shop's item list, attaches any receipt uploaded for this shop (rematching its lines against the snapshot), then deletes every ticked item from the shopping list. Unticked and partly ticked items stay. Fails when nothing is ticked.",
     request: z.object({
       paidPence: z.number().int().min(0).max(100000),
     }),
@@ -2059,19 +2294,79 @@ export const Actions = {
       // The ticked items are the ones he bought: each goes down as now
       // in the cupboard (see noteBought for the bought-again inference).
       for (const row of ticked) await noteBought(ctx, row);
-      const statements: BatchItem<"sqlite">[] = [
-        db.insert(schema.shops).values({
+      const inserted = await db
+        .insert(schema.shops)
+        .values({
           estimatedPence,
           paidPence: args.paidPence,
           itemCount: ticked.length,
           pricedCount,
-        }),
-        db
-          .delete(schema.shoppingItems)
-          .where(eq(schema.shoppingItems.ticked, 1)),
-      ];
-      const [first, ...rest] = statements;
-      if (first) await db.batch([first, ...rest]);
+        })
+        .returning({ id: schema.shops.id });
+      const shopRow = inserted[0];
+      if (!shopRow) throw new Error("finishShop: shop insert returned no rows");
+      // Snapshot the items this shop consisted of, so the Shops page
+      // can list what was bought and compare a receipt against the list
+      // as it stood — the live lines are about to be deleted.
+      const snapshotIds = new Map<number, number>();
+      for (const row of ticked) {
+        const snap = await db
+          .insert(schema.shopItems)
+          .values({
+            shopId: shopRow.id,
+            name: row.name,
+            detail: row.detail,
+            pricePence: row.pricePence,
+          })
+          .returning({ id: schema.shopItems.id });
+        const snapRow = snap[0];
+        if (snapRow) snapshotIds.set(row.id, snapRow.id);
+      }
+      // A receipt uploaded for this shop attaches to it now. Its lines
+      // were matched against the live list; re-match them against the
+      // snapshot so the comparison keeps pointing at this shop's items.
+      // Lines Josh matched by hand keep their match, translated to the
+      // snapshot row for the same list item.
+      const openReceipts = await db
+        .select()
+        .from(schema.receipts)
+        .where(isNull(schema.receipts.shopId));
+      for (const receipt of openReceipts) {
+        const lines = await db
+          .select()
+          .from(schema.receiptLines)
+          .where(eq(schema.receiptLines.receiptId, receipt.id))
+          .orderBy(asc(schema.receiptLines.id));
+        const auto = matchReceiptLines(
+          lines.map((l) => l.name),
+          ticked.map((row) => ({
+            id: snapshotIds.get(row.id) ?? row.id,
+            name: row.name,
+            detail: row.detail,
+          })),
+        );
+        const statements: BatchItem<"sqlite">[] = [
+          db
+            .update(schema.receipts)
+            .set({ shopId: shopRow.id })
+            .where(eq(schema.receipts.id, receipt.id)),
+          ...lines.map((line, idx) => {
+            const manual =
+              line.matchedItemId != null
+                ? snapshotIds.get(line.matchedItemId)
+                : undefined;
+            return db
+              .update(schema.receiptLines)
+              .set({ matchedItemId: manual ?? auto.get(idx) ?? null })
+              .where(eq(schema.receiptLines.id, line.id));
+          }),
+        ];
+        const [first, ...rest] = statements;
+        if (first) await db.batch([first, ...rest]);
+      }
+      await db
+        .delete(schema.shoppingItems)
+        .where(eq(schema.shoppingItems.ticked, 1));
       ctx.invalidateQueries();
       return {
         estimatedPence,
@@ -2079,6 +2374,206 @@ export const Actions = {
         itemCount: ticked.length,
         pricedCount,
       };
+    },
+  }),
+
+  uploadReceipt: defineAction({
+    description: "Reads a receipt photo (JPEG or PNG) with vision inference and stores its lines as a receipt: with shopId null it becomes the receipt of the shop still in progress, matched against the live shopping list; with a shopId it attaches to that finished shop, matched against the shop's item snapshot. Replaces any receipt already stored for the same target. Nothing on the shopping list is changed — no ticks, no deletions.",
+    request: z.object({
+      dataBase64: z.string().min(1).max(12000000),
+      mimeType: z.string().max(100),
+      shopId: z.number().int().positive().nullable().default(null),
+    }),
+    response: z.object({
+      linesRead: z.number(),
+      matched: z.number(),
+      notOnList: z.number(),
+      notBought: z.number(),
+    }),
+    async handler(ctx, args) {
+      if (args.mimeType !== "image/jpeg" && args.mimeType !== "image/png")
+        throw new Error("Receipt photos need to be a JPEG or PNG image.");
+      const db = ctx.db<typeof schema>();
+      let listSide: ListSideItem[];
+      if (args.shopId != null) {
+        const shop = (
+          await db
+            .select()
+            .from(schema.shops)
+            .where(eq(schema.shops.id, args.shopId))
+        )[0];
+        if (!shop) throw new Error("That shop is no longer in the history.");
+        listSide = await db
+          .select()
+          .from(schema.shopItems)
+          .where(eq(schema.shopItems.shopId, args.shopId));
+      } else {
+        listSide = await db.select().from(schema.shoppingItems);
+      }
+      const extracted = await ctx.inference.complete(
+        "This is a photo of a supermarket receipt (ASDA, in the UK). Read every item line on it. For each line give the item name exactly as printed, the quantity bought (1 unless the line shows a quantity such as '2 x'), and the total price charged for that line in pence (£1.85 is 185). Skip discount, savings, coupon, VAT, loyalty-points, subtotal, payment and change lines — only actual items bought. Also give the shop's name if it is printed, and the final total paid in pence; if the total cannot be read, return null for it. If part of a line is hard to read, give your best reading of it rather than skipping the line.",
+        {
+          images: [
+            { dataBase64: args.dataBase64, mimeType: args.mimeType },
+          ],
+          schema: z.object({
+            shopName: z.string(),
+            totalPence: z.number().int().nullable(),
+            lines: z
+              .array(
+                z.object({
+                  name: z.string(),
+                  qty: z.number(),
+                  pricePence: z.number().int(),
+                }),
+              )
+              .max(200),
+          }),
+        },
+      );
+      if (extracted.lines.length === 0)
+        throw new Error(
+          "No items could be read from that photo — try a flatter, clearer shot of the whole receipt.",
+        );
+      const matches = matchReceiptLines(
+        extracted.lines.map((l) => l.name),
+        listSide,
+      );
+      // Keep the photo itself so Josh can look back at the receipt.
+      let imageKey = "";
+      try {
+        imageKey = `receipts/${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 8)}${args.mimeType === "image/png" ? ".png" : ".jpg"}`;
+        await ctx.blobs.put(imageKey, base64ToBytes(args.dataBase64), {
+          contentType: args.mimeType,
+        });
+      } catch {
+        imageKey = "";
+      }
+      // One receipt per target: uploading again replaces the old read.
+      const existing =
+        args.shopId != null
+          ? await db
+              .select()
+              .from(schema.receipts)
+              .where(eq(schema.receipts.shopId, args.shopId))
+          : await db
+              .select()
+              .from(schema.receipts)
+              .where(isNull(schema.receipts.shopId));
+      for (const old of existing) {
+        await db
+          .delete(schema.receiptLines)
+          .where(eq(schema.receiptLines.receiptId, old.id));
+        await db.delete(schema.receipts).where(eq(schema.receipts.id, old.id));
+      }
+      const inserted = await db
+        .insert(schema.receipts)
+        .values({
+          shopId: args.shopId,
+          shopName: extracted.shopName.trim().slice(0, 120),
+          imageKey,
+          totalPence: extracted.totalPence,
+        })
+        .returning({ id: schema.receipts.id });
+      const receiptRow = inserted[0];
+      if (!receiptRow)
+        throw new Error("uploadReceipt: receipt insert returned no rows");
+      const statements: BatchItem<"sqlite">[] = extracted.lines.map(
+        (line, idx) =>
+          db.insert(schema.receiptLines).values({
+            receiptId: receiptRow.id,
+            name: line.name.trim().slice(0, 200) || "Item",
+            qty: line.qty > 0 ? line.qty : 1,
+            pricePence: line.pricePence,
+            matchedItemId: matches.get(idx) ?? null,
+          }),
+      );
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      const matchedItemIds = new Set(matches.values());
+      ctx.invalidateQueries();
+      return {
+        linesRead: extracted.lines.length,
+        matched: matches.size,
+        notOnList: extracted.lines.length - matches.size,
+        notBought: listSide.filter((i) => !matchedItemIds.has(i.id)).length,
+      };
+    },
+  }),
+
+  setReceiptLineMatch: defineAction({
+    description: "Sets (or clears, with itemId null) which list item a receipt line is matched against — Josh's correction of the automatic match. The item must be on the receipt's own list side (the live list for an open receipt, the shop's snapshot for a finished shop's), and a list item can be matched by only one line: any line already matched to it is unmatched.",
+    request: z.object({
+      lineId: z.number().int().positive(),
+      itemId: z.number().int().positive().nullable(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      const line = (
+        await db
+          .select()
+          .from(schema.receiptLines)
+          .where(eq(schema.receiptLines.id, args.lineId))
+      )[0];
+      if (!line) throw new Error("That receipt line no longer exists.");
+      const receipt = (
+        await db
+          .select()
+          .from(schema.receipts)
+          .where(eq(schema.receipts.id, line.receiptId))
+      )[0];
+      if (!receipt) throw new Error("That receipt no longer exists.");
+      if (args.itemId != null) {
+        const side =
+          receipt.shopId != null
+            ? await db
+                .select()
+                .from(schema.shopItems)
+                .where(eq(schema.shopItems.shopId, receipt.shopId))
+            : await db.select().from(schema.shoppingItems);
+        if (!side.some((i) => i.id === args.itemId))
+          throw new Error("That item isn't on this receipt's list.");
+        // Keep the matching one-to-one: free the item from any other
+        // line of this receipt first.
+        const siblings = await db
+          .select()
+          .from(schema.receiptLines)
+          .where(eq(schema.receiptLines.receiptId, receipt.id));
+        for (const sib of siblings) {
+          if (sib.id !== line.id && sib.matchedItemId === args.itemId) {
+            await db
+              .update(schema.receiptLines)
+              .set({ matchedItemId: null })
+              .where(eq(schema.receiptLines.id, sib.id));
+          }
+        }
+      }
+      await db
+        .update(schema.receiptLines)
+        .set({ matchedItemId: args.itemId })
+        .where(eq(schema.receiptLines.id, line.id));
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
+  removeReceipt: defineAction({
+    description: "Removes a stored receipt and its lines (the shop itself and the shopping list are untouched).",
+    request: z.object({ receiptId: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.receiptLines)
+        .where(eq(schema.receiptLines.receiptId, args.receiptId));
+      await db
+        .delete(schema.receipts)
+        .where(eq(schema.receipts.id, args.receiptId));
+      ctx.invalidateQueries();
+      return OK;
     },
   }),
 

@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -12,6 +12,8 @@ type Cookbook = ApiResponse<typeof api, "getCookbook">;
 type Recipe = Cookbook["recipes"][number];
 type ShoppingItem = Cookbook["shoppingItems"][number];
 type Shop = Cookbook["shops"][number];
+type ReceiptData = NonNullable<Cookbook["openReceipt"]>;
+type ReceiptLine = ReceiptData["lines"][number];
 type CupboardEntry = Cookbook["cupboard"][number];
 
 const CATEGORIES = [
@@ -38,17 +40,20 @@ type SortKey =
   | "least-eaten"
   | "most-eaten";
 
-// The cookbook's pages. Home is the landing screen; the other four are
-// the sections Josh asked for, in his order. Every page carries the same
-// navigation bar, so any page is reachable from any other. `label` is
-// the short form the nav bar shows; `full` is the page's own name, used
-// for the home-screen menu and the nav buttons' accessible names.
-type Page = "home" | "week" | "shopping" | "cupboard" | "recipes";
+// The cookbook's pages. Home is the landing screen; the others are the
+// sections Josh asked for, in his order — Shops sits with the shopping
+// list, since it holds the shop history and the receipt comparisons.
+// Every page carries the same navigation bar, so any page is reachable
+// from any other. `label` is the short form the nav bar shows; `full`
+// is the page's own name, used for the home-screen menu and the nav
+// buttons' accessible names.
+type Page = "home" | "week" | "shopping" | "shops" | "cupboard" | "recipes";
 
 const PAGES: { key: Page; label: string; full: string }[] = [
   { key: "home", label: "Home", full: "Home" },
   { key: "week", label: "This week", full: "What we're eating this week" },
   { key: "shopping", label: "Shopping list", full: "Shopping list" },
+  { key: "shops", label: "Shops", full: "Shops" },
   { key: "cupboard", label: "Cupboard", full: "Your cupboard" },
   { key: "recipes", label: "Recipes", full: "Recipes" },
 ];
@@ -349,6 +354,207 @@ function recipeForTitle(recipes: Recipe[], title: string): Recipe | undefined {
   );
 }
 
+// A receipt price against the app's ASDA price for the same item, in
+// words: "5p more than the app price", "spot on"…
+function diffLabel(diffPence: number): string {
+  if (diffPence === 0) return "same as the app price";
+  return diffPence > 0
+    ? `${money(diffPence)} more than the app price`
+    : `${money(-diffPence)} less than the app price`;
+}
+
+// One receipt line with its match control. The select lists the
+// receipt's own list side; choosing an item (re)matches the line to
+// it, choosing "Not on the list" unmatches it.
+function ReceiptLineRow({
+  line,
+  listItems,
+  onMatch,
+  disabled,
+}: {
+  line: ReceiptLine;
+  listItems: ReceiptData["listItems"];
+  onMatch: (lineId: number, itemId: number | null) => void;
+  disabled: boolean;
+}) {
+  return (
+    <li className="py-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="min-w-0 font-medium">
+          {line.name}
+          {line.qty !== 1 && (
+            <span className="text-[var(--dim)]"> × {fmtQty(line.qty)}</span>
+          )}
+        </p>
+        <p className="font-medium">{money(line.pricePence)}</p>
+      </div>
+      {line.matchedName != null ? (
+        <p className="mt-0.5 text-sm text-[var(--dim)]">
+          On the list as “{line.matchedName}”
+          {line.listPricePence != null && (
+            <>
+              {" "}
+              · app price {money(line.listPricePence)}
+              {line.priceDiffPence != null && (
+                <span className="font-medium text-[var(--gold)]">
+                  {" "}
+                  · {diffLabel(line.priceDiffPence)}
+                </span>
+              )}
+            </>
+          )}
+        </p>
+      ) : (
+        <p className="mt-0.5 text-sm text-[var(--dim)]">Not on the list</p>
+      )}
+      <label className="mt-1 flex items-center gap-2 text-sm text-[var(--dim)]">
+        Matched to
+        <select
+          aria-label={`List item matched to ${line.name}`}
+          value={line.matchedItemId != null ? String(line.matchedItemId) : ""}
+          disabled={disabled}
+          onChange={(e) =>
+            onMatch(
+              line.id,
+              e.target.value === "" ? null : Number(e.target.value),
+            )
+          }
+          className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[var(--text)]"
+        >
+          <option value="">Not on the list</option>
+          {listItems.map((i) => (
+            <option key={i.id} value={String(i.id)}>
+              {i.name}
+              {i.detail ? ` — ${i.detail}` : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+    </li>
+  );
+}
+
+// The line-by-line comparison of one receipt against its list: what
+// was on the list and bought (with the price actually paid against
+// the app's ASDA price), what was on the list but not bought, and
+// what was bought that was never on the list.
+function ReceiptComparison({
+  receipt,
+  onMatch,
+  matchDisabled,
+}: {
+  receipt: ReceiptData;
+  onMatch: (lineId: number, itemId: number | null) => void;
+  matchDisabled: boolean;
+}) {
+  const matched = receipt.lines.filter((l) => l.matchedItemId != null);
+  const notOnList = receipt.lines.filter((l) => l.matchedItemId == null);
+  const matchedIds = new Set(
+    matched.map((l) => l.matchedItemId).filter((id) => id != null),
+  );
+  const notBought = receipt.listItems.filter((i) => !matchedIds.has(i.id));
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-sm text-[var(--dim)]">
+          {receipt.shopName ? `${receipt.shopName} · ` : ""}uploaded{" "}
+          {fmtDateTime(receipt.uploadedAt)} · receipt total{" "}
+          {money(receipt.totalPence ?? receipt.linesTotalPence)}
+          {receipt.totalPence != null &&
+            receipt.totalPence !== receipt.linesTotalPence &&
+            ` (lines add up to ${money(receipt.linesTotalPence)})`}
+        </p>
+        {receipt.imageUrl && (
+          <a
+            href={receipt.imageUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="text-sm font-medium text-[var(--accent)] underline"
+          >
+            View the receipt photo
+          </a>
+        )}
+      </div>
+
+      <h4 className="mt-4 font-serif text-lg font-semibold">
+        On the list and bought ({matched.length})
+      </h4>
+      {matched.length === 0 ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Nothing on the receipt matched the list — use the “Matched to”
+          menus to link lines up by hand.
+        </p>
+      ) : (
+        <ul className="divide-y divide-[var(--border)]">
+          {matched.map((line) => (
+            <ReceiptLineRow
+              key={line.id}
+              line={line}
+              listItems={receipt.listItems}
+              onMatch={onMatch}
+              disabled={matchDisabled}
+            />
+          ))}
+        </ul>
+      )}
+
+      <h4 className="mt-4 font-serif text-lg font-semibold">
+        On the list, not bought ({notBought.length})
+      </h4>
+      {notBought.length === 0 ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Everything on the list is on the receipt.
+        </p>
+      ) : (
+        <ul className="mt-1 divide-y divide-[var(--border)]">
+          {notBought.map((i) => (
+            <li
+              key={i.id}
+              className="flex flex-wrap items-baseline justify-between gap-2 py-2"
+            >
+              <p>
+                {i.name}
+                {i.detail && (
+                  <span className="text-sm text-[var(--dim)]">
+                    {" "}
+                    · {i.detail}
+                  </span>
+                )}
+              </p>
+              {i.pricePence != null && (
+                <p className="text-sm text-[var(--dim)]">
+                  app price {money(i.pricePence)}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h4 className="mt-4 font-serif text-lg font-semibold">
+        Bought, but not on the list ({notOnList.length})
+      </h4>
+      {notOnList.length === 0 ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Nothing extra — everything bought was on the list.
+        </p>
+      ) : (
+        <ul className="divide-y divide-[var(--border)]">
+          {notOnList.map((line) => (
+            <ReceiptLineRow
+              key={line.id}
+              line={line}
+              listItems={receipt.listItems}
+              onMatch={onMatch}
+              disabled={matchDisabled}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function completenessLabel(r: Recipe): string {
   if (r.completeness === "full") return "Full recipe";
   if (r.completeness === "ingredients-only") return "Ingredients only";
@@ -454,6 +660,34 @@ export function App() {
     },
     onError: (e) => setShopError(e.message),
   });
+  const uploadReceipt = useMutation({
+    mutationFn: async (v: {
+      dataBase64: string;
+      mimeType: string;
+      shopId: number | null;
+    }) => await api.uploadReceipt(v),
+    onSuccess: (r) => {
+      setReceiptNotice(
+        `Receipt read: ${r.linesRead} ${r.linesRead === 1 ? "item" : "items"} — ${r.matched} matched the list, ${r.notOnList} not on the list, ${r.notBought} on the list but not bought.`,
+      );
+      setReceiptTarget(null);
+      invalidate();
+    },
+    onError: (e) => setReceiptError(e.message),
+    onSettled: () => setReceiptReading(false),
+  });
+  const setMatch = useMutation({
+    mutationFn: async (v: { lineId: number; itemId: number | null }) =>
+      await api.setReceiptLineMatch(v),
+    onSuccess: invalidate,
+    onError: (e) => setReceiptError(e.message),
+  });
+  const removeReceipt = useMutation({
+    mutationFn: async (receiptId: number) =>
+      await api.removeReceipt({ receiptId }),
+    onSuccess: invalidate,
+    onError: (e) => setReceiptError(e.message),
+  });
   const requestCheck = useMutation({
     mutationFn: async (id: number) => await api.requestPriceCheck({ id }),
     onSuccess: invalidate,
@@ -502,13 +736,53 @@ export function App() {
   const [cupboardMode, setCupboardMode] = useState(false);
   const [cupboardSel, setCupboardSel] = useState<number[]>([]);
   const [cupboardError, setCupboardError] = useState("");
+  // Shops page: receipt upload (for the current shop, or targeted at a
+  // finished shop from its history entry), and which history entries
+  // are expanded to show their items / receipt comparison.
+  const receiptFileRef = useRef<HTMLInputElement>(null);
+  const [receiptTarget, setReceiptTarget] = useState<number | null>(null);
+  const [receiptReading, setReceiptReading] = useState(false);
+  const [receiptError, setReceiptError] = useState("");
+  const [receiptNotice, setReceiptNotice] = useState("");
+  const [expandedShops, setExpandedShops] = useState<number[]>([]);
 
   const data = cookbook.data;
   const recipes = useMemo(() => data?.recipes ?? [], [data]);
   const weekMeals = data?.weekMeals ?? [];
   const items = data?.shoppingItems ?? [];
   const shops = data?.shops ?? [];
+  const openReceipt = data?.openReceipt ?? null;
   const cupboard = data?.cupboard ?? [];
+
+  // Price tracking: what Josh actually paid for each item, gathered
+  // from every receipt line (matched lines under their list name,
+  // unmatched ones under the name as printed), oldest shop first.
+  const priceHistory = useMemo(() => {
+    const byKey = new Map<
+      string,
+      { name: string; entries: { date: string; pricePence: number }[] }
+    >();
+    const sources: { receipt: ReceiptData; date: string }[] = [];
+    for (const s of shops) {
+      if (s.receipt) sources.push({ receipt: s.receipt, date: s.finishedAt });
+    }
+    if (openReceipt)
+      sources.push({ receipt: openReceipt, date: openReceipt.uploadedAt });
+    sources.sort((a, b) => a.date.localeCompare(b.date));
+    for (const { receipt, date } of sources) {
+      for (const line of receipt.lines) {
+        const name = line.matchedName ?? line.name;
+        const key = name.toLowerCase();
+        const entry = { date, pricePence: line.pricePence };
+        const group = byKey.get(key);
+        if (group) group.entries.push(entry);
+        else byKey.set(key, { name, entries: [entry] });
+      }
+    }
+    return [...byKey.values()].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+  }, [shops, openReceipt]);
 
   const weekTitles = useMemo(
     () => new Set(weekMeals.map((m) => m.title.toLowerCase())),
@@ -691,6 +965,39 @@ export function App() {
   const toggleCupboardSel = (id: number, selected: boolean) =>
     setCupboardSel((sel) =>
       selected ? [...sel, id] : sel.filter((x) => x !== id),
+    );
+
+  // Receipt upload: pick a photo, encode it, and let the server read
+  // it. `receiptTarget` says which shop it belongs to — null is the
+  // shop still in progress.
+  const pickReceipt = (shopId: number | null) => {
+    setReceiptTarget(shopId);
+    setReceiptError("");
+    setReceiptNotice("");
+    receiptFileRef.current?.click();
+  };
+
+  const onReceiptFile = async (file: File | undefined) => {
+    if (!file) return;
+    setReceiptReading(true);
+    setReceiptError("");
+    setReceiptNotice("");
+    try {
+      const encoded = await fileToBase64(file);
+      uploadReceipt.mutate({
+        dataBase64: encoded.dataBase64,
+        mimeType: encoded.mimeType,
+        shopId: receiptTarget,
+      });
+    } catch {
+      setReceiptReading(false);
+      setReceiptError("That photo couldn't be read — try another one.");
+    }
+  };
+
+  const toggleShopExpanded = (id: number) =>
+    setExpandedShops((list) =>
+      list.includes(id) ? list.filter((x) => x !== id) : [...list, id],
     );
 
   // Page navigation: every page is reachable from every page via the
@@ -892,6 +1199,30 @@ export function App() {
                         {items.length === 0
                           ? "Nothing on the list"
                           : `${items.length} ${items.length === 1 ? "item" : "items"} · ${money(totals.remaining)} still to buy`}
+                      </span>
+                    </span>
+                    <span aria-hidden="true" className="text-xl text-[var(--dim)]">
+                      →
+                    </span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => goTo("shops")}
+                    aria-label="Shops"
+                    className="flex w-full items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+                  >
+                    <span>
+                      <span className="block font-serif text-xl font-semibold">
+                        Shops
+                      </span>
+                      <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                        {openReceipt
+                          ? "Receipt added for this shop — see how it compares"
+                          : shops.length === 0
+                            ? "No shops logged yet — upload a receipt here"
+                            : `${shops.length} ${shops.length === 1 ? "finished shop" : "finished shops"} · ${money(shops.reduce((s, x) => s + x.paidPence, 0))} paid in total`}
                       </span>
                     </span>
                     <span aria-hidden="true" className="text-xl text-[var(--dim)]">
@@ -1362,52 +1693,329 @@ export function App() {
               )}
             </section>
 
-            {/* Shop history: estimated vs actually paid, per finished shop */}
-            {shops.length > 0 && (
+            {/* Shop history lives on the Shops page now, with the
+                receipt comparisons */}
+            {(shops.length > 0 || openReceipt) && (
               <section
                 aria-label="Shop history"
                 className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
               >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-serif text-2xl font-semibold">
+                      Shop history
+                    </h2>
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      {openReceipt
+                        ? "A receipt is logged for this shop."
+                        : `${shops.length} ${shops.length === 1 ? "finished shop" : "finished shops"} · paid ${money(shops.reduce((s, x) => s + x.paidPence, 0))} in total.`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goTo("shops")}
+                    className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white"
+                  >
+                    Open the Shops page
+                  </button>
+                </div>
+              </section>
+            )}
+              </>
+            )}
+
+            {page === "shops" && (
+              <>
+            {/* Receipt for the shop in progress: upload it before
+                finishing the shop, then compare it against the list */}
+            <section
+              aria-label="Receipt for this shop"
+              className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+            >
+              <h2 className="font-serif text-2xl font-semibold">
+                This shop's receipt
+              </h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                Upload the receipt before you finish the shop and the app
+                reads it line by line, then compares it with the shopping
+                list: what was bought, what wasn't, what was bought that
+                wasn't on the list, and what each thing actually cost
+                against its ASDA price in the app. Nothing is ticked off
+                or removed — finishing the shop works exactly as before,
+                and the receipt moves into the history with it.
+              </p>
+              <input
+                ref={receiptFileRef}
+                type="file"
+                accept="image/*"
+                aria-label="Receipt photo"
+                className="sr-only"
+                onChange={(e) => {
+                  void onReceiptFile(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              {receiptTarget != null && (
+                <p className="mt-3 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-sm">
+                  Adding the receipt to the finished shop of{" "}
+                  {fmtDateTime(
+                    shops.find((s) => s.id === receiptTarget)?.finishedAt ??
+                      "",
+                  )}
+                  .{" "}
+                  <button
+                    type="button"
+                    onClick={() => setReceiptTarget(null)}
+                    className="font-medium text-[var(--accent)] underline"
+                  >
+                    Cancel — it's for this shop instead
+                  </button>
+                </p>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => pickReceipt(receiptTarget)}
+                  disabled={receiptReading}
+                  className="rounded-full bg-[var(--accent)] px-5 py-2 font-medium text-white disabled:opacity-60"
+                >
+                  {receiptReading
+                    ? "Reading the receipt…"
+                    : receiptTarget != null
+                      ? "Upload the receipt photo"
+                      : openReceipt
+                        ? "Replace this shop's receipt"
+                        : "Upload the receipt"}
+                </button>
+              </div>
+              {receiptNotice && (
+                <p className="mt-2 text-sm text-[var(--sage)]">
+                  {receiptNotice}
+                </p>
+              )}
+              {receiptError && (
+                <p className="mt-2 text-sm text-[var(--accent)]">
+                  {receiptError}
+                </p>
+              )}
+              {openReceipt && (
+                <div className="mt-4 border-t border-[var(--border)] pt-2">
+                  <ReceiptComparison
+                    receipt={openReceipt}
+                    onMatch={(lineId, itemId) =>
+                      setMatch.mutate({ lineId, itemId })
+                    }
+                    matchDisabled={setMatch.isPending}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeReceipt.mutate(openReceipt.id)}
+                    className="mt-3 rounded-full border border-[var(--border)] px-4 py-1.5 text-sm text-[var(--dim)]"
+                  >
+                    Remove this receipt
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Shop history: every finished shop, estimated vs paid,
+                its items, and its receipt comparison when it has one */}
+            <section
+              aria-label="Shop history"
+              className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+            >
+              <h2 className="font-serif text-2xl font-semibold">
+                Shop history
+              </h2>
+              {shops.length === 0 ? (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  No shops logged yet. When you finish a shop from the
+                  shopping list it will be recorded here — what was
+                  bought, the estimate, and what you actually paid.
+                </p>
+              ) : (
+                <>
+                  <p className="mt-1 text-sm text-[var(--dim)]">
+                    {shops.length}{" "}
+                    {shops.length === 1 ? "finished shop" : "finished shops"}{" "}
+                    · estimated{" "}
+                    {money(shops.reduce((s, x) => s + x.estimatedPence, 0))}{" "}
+                    in total · paid{" "}
+                    {money(shops.reduce((s, x) => s + x.paidPence, 0))}
+                  </p>
+                  <ul className="mt-2 divide-y divide-[var(--border)]">
+                    {shops.map((shop) => {
+                      const diff = shop.paidPence - shop.estimatedPence;
+                      const expanded = expandedShops.includes(shop.id);
+                      const receipt = shop.receipt;
+                      return (
+                        <li key={shop.id} className="py-3">
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <div>
+                              <p className="font-medium">
+                                {fmtDateTime(shop.finishedAt)}
+                              </p>
+                              <p className="text-sm text-[var(--dim)]">
+                                {shop.itemCount}{" "}
+                                {shop.itemCount === 1 ? "item" : "items"}
+                                {shop.pricedCount < shop.itemCount &&
+                                  ` · ${shop.pricedCount} of them priced`}
+                                {receipt &&
+                                  " · receipt compared below"}
+                              </p>
+                            </div>
+                            <p className="text-sm">
+                              Estimated {money(shop.estimatedPence)} · Paid{" "}
+                              {money(shop.paidPence)}{" "}
+                              <span className="font-medium text-[var(--gold)]">
+                                {diff === 0
+                                  ? "· spot on"
+                                  : diff > 0
+                                    ? `· ${money(diff)} over`
+                                    : `· ${money(-diff)} under`}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleShopExpanded(shop.id)}
+                              aria-expanded={expanded}
+                              className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm font-medium"
+                            >
+                              {expanded ? "Hide details" : "Items & receipt"}
+                            </button>
+                            {!receipt && (
+                              <button
+                                type="button"
+                                onClick={() => pickReceipt(shop.id)}
+                                disabled={receiptReading}
+                                className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm font-medium"
+                              >
+                                Add its receipt
+                              </button>
+                            )}
+                          </div>
+                          {expanded && (
+                            <div className="mt-3 border-t border-[var(--border)] pt-3">
+                              {shop.items.length > 0 ? (
+                                <>
+                                  <h3 className="font-serif text-lg font-semibold">
+                                    Items bought
+                                  </h3>
+                                  <ul className="mt-1 divide-y divide-[var(--border)]">
+                                    {shop.items.map((i) => (
+                                      <li
+                                        key={i.id}
+                                        className="flex flex-wrap items-baseline justify-between gap-2 py-1.5"
+                                      >
+                                        <p>
+                                          {i.name}
+                                          {i.detail && (
+                                            <span className="text-sm text-[var(--dim)]">
+                                              {" "}
+                                              · {i.detail}
+                                            </span>
+                                          )}
+                                        </p>
+                                        {i.pricePence != null && (
+                                          <p className="text-sm text-[var(--dim)]">
+                                            {money(i.pricePence)}
+                                          </p>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </>
+                              ) : (
+                                <p className="text-sm text-[var(--dim)]">
+                                  This shop was finished before the app
+                                  kept the item list — only its totals
+                                  were recorded.
+                                </p>
+                              )}
+                              {receipt ? (
+                                <div className="mt-4">
+                                  <h3 className="font-serif text-lg font-semibold">
+                                    Receipt comparison
+                                  </h3>
+                                  <ReceiptComparison
+                                    receipt={receipt}
+                                    onMatch={(lineId, itemId) =>
+                                      setMatch.mutate({ lineId, itemId })
+                                    }
+                                    matchDisabled={setMatch.isPending}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      removeReceipt.mutate(receipt.id)
+                                    }
+                                    className="mt-3 rounded-full border border-[var(--border)] px-4 py-1.5 text-sm text-[var(--dim)]"
+                                  >
+                                    Remove this receipt
+                                  </button>
+                                </div>
+                              ) : (
+                                shop.items.length > 0 && (
+                                  <p className="mt-3 text-sm text-[var(--dim)]">
+                                    No receipt for this shop yet — add one
+                                    above to compare what was on the list
+                                    with what was actually bought.
+                                  </p>
+                                )
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
+            </section>
+
+            {/* Price tracker: what each item actually cost, receipt by
+                receipt, so price changes show over time */}
+            {priceHistory.length > 0 && (
+              <section
+                aria-label="Price tracker"
+                className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
+              >
                 <h2 className="font-serif text-2xl font-semibold">
-                  Shop history
+                  Price tracker
                 </h2>
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  {shops.length}{" "}
-                  {shops.length === 1 ? "finished shop" : "finished shops"} ·
-                  estimated{" "}
-                  {money(shops.reduce((s, x) => s + x.estimatedPence, 0))} in
-                  total · paid{" "}
-                  {money(shops.reduce((s, x) => s + x.paidPence, 0))}
+                  What you've actually paid, from your receipts — newest
+                  price last.
                 </p>
                 <ul className="mt-2 divide-y divide-[var(--border)]">
-                  {shops.map((shop) => {
-                    const diff = shop.paidPence - shop.estimatedPence;
+                  {priceHistory.map((g) => {
+                    const first = g.entries[0];
+                    const last = g.entries[g.entries.length - 1];
+                    const change =
+                      first && last ? last.pricePence - first.pricePence : 0;
                     return (
-                      <li
-                        key={shop.id}
-                        className="flex flex-wrap items-baseline justify-between gap-2 py-2.5"
-                      >
-                        <div>
-                          <p className="font-medium">
-                            {fmtDateTime(shop.finishedAt)}
-                          </p>
-                          <p className="text-sm text-[var(--dim)]">
-                            {shop.itemCount}{" "}
-                            {shop.itemCount === 1 ? "item" : "items"}
-                            {shop.pricedCount < shop.itemCount &&
-                              ` · ${shop.pricedCount} of them priced`}
-                          </p>
+                      <li key={g.name} className="py-2.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <p className="font-medium">{g.name}</p>
+                          {g.entries.length > 1 && (
+                            <p className="text-sm font-medium text-[var(--gold)]">
+                              {change === 0
+                                ? "same price as first paid"
+                                : change > 0
+                                  ? `up ${money(change)} since ${fmtDay(first?.date ?? "")}`
+                                  : `down ${money(-change)} since ${fmtDay(first?.date ?? "")}`}
+                            </p>
+                          )}
                         </div>
-                        <p className="text-sm">
-                          Estimated {money(shop.estimatedPence)} · Paid{" "}
-                          {money(shop.paidPence)}{" "}
-                          <span className="font-medium text-[var(--gold)]">
-                            {diff === 0
-                              ? "· spot on"
-                              : diff > 0
-                                ? `· ${money(diff)} over`
-                                : `· ${money(-diff)} under`}
-                          </span>
+                        <p className="mt-0.5 text-sm text-[var(--dim)]">
+                          {g.entries
+                            .map(
+                              (e) =>
+                                `${money(e.pricePence)} on ${fmtDay(e.date)}`,
+                            )
+                            .join(" · ")}
                         </p>
                       </li>
                     );
