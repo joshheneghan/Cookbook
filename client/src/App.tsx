@@ -363,6 +363,42 @@ function diffLabel(diffPence: number): string {
     : `${money(-diffPence)} less than the app price`;
 }
 
+// An actual spend against a shop's estimate, in words: "£5.12 over
+// the estimate", "spot on"…
+function estimateDiffLabel(diffPence: number): string {
+  if (diffPence === 0) return "spot on";
+  return diffPence > 0
+    ? `${money(diffPence)} over the estimate`
+    : `${money(-diffPence)} under the estimate`;
+}
+
+// The list-only totals of one receipt: what its lines matched to
+// list items came to, and what the extras (bought but not on the
+// list) came to. Derived from the lines as displayed, so correcting
+// a match moves the figures — nothing stored changes.
+function receiptListOnlyTotals(receipt: ReceiptData): {
+  matchedTotalPence: number;
+  extrasTotalPence: number;
+} {
+  let matchedTotalPence = 0;
+  let extrasTotalPence = 0;
+  for (const l of receipt.lines) {
+    if (l.matchedItemId != null) matchedTotalPence += l.pricePence;
+    else extrasTotalPence += l.pricePence;
+  }
+  return { matchedTotalPence, extrasTotalPence };
+}
+
+// What Josh paid for one shop's list items only: the total he paid
+// with the receipt's extras taken back off. Null when the shop has
+// no receipt to take the extras from.
+function listOnlyPaidPence(shop: Shop): number | null {
+  if (!shop.receipt) return null;
+  return (
+    shop.paidPence - receiptListOnlyTotals(shop.receipt).extrasTotalPence
+  );
+}
+
 // One receipt line with its match control. The select lists the
 // receipt's own list side; choosing an item (re)matches the line to
 // it, choosing "Not on the list" unmatches it.
@@ -442,13 +478,27 @@ function ReceiptComparison({
   receipt,
   onMatch,
   matchDisabled,
+  onRematch,
+  rematchDisabled,
+  estimatedPence,
+  paidPence,
 }: {
   receipt: ReceiptData;
   onMatch: (lineId: number, itemId: number | null) => void;
   matchDisabled: boolean;
+  onRematch: () => void;
+  rematchDisabled: boolean;
+  // A finished shop's estimate and paid total, when this receipt
+  // belongs to one — they drive the list-only accuracy figures.
+  estimatedPence?: number;
+  paidPence?: number;
 }) {
   const matched = receipt.lines.filter((l) => l.matchedItemId != null);
   const notOnList = receipt.lines.filter((l) => l.matchedItemId == null);
+  const { matchedTotalPence, extrasTotalPence } =
+    receiptListOnlyTotals(receipt);
+  const listOnlyPaid =
+    paidPence != null ? paidPence - extrasTotalPence : null;
   const matchedIds = new Set(
     matched.map((l) => l.matchedItemId).filter((id) => id != null),
   );
@@ -475,6 +525,74 @@ function ReceiptComparison({
           </a>
         )}
       </div>
+      <div className="mt-2">
+        <button
+          type="button"
+          onClick={onRematch}
+          disabled={rematchDisabled}
+          className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm font-medium disabled:opacity-60"
+        >
+          {rematchDisabled ? "Re-running matching…" : "Re-run matching"}
+        </button>
+      </div>
+
+      {estimatedPence != null && paidPence != null && listOnlyPaid != null && (
+        <div className="mt-4 rounded-lg bg-[var(--surface-alt)] p-3">
+          <h4 className="font-serif text-lg font-semibold">
+            Estimate vs actual — list items only
+          </h4>
+          <ul className="mt-1 space-y-1 text-sm">
+            <li className="flex flex-wrap items-baseline justify-between gap-2">
+              <span>Estimated for the list</span>
+              <span className="font-medium">{money(estimatedPence)}</span>
+            </li>
+            <li className="flex flex-wrap items-baseline justify-between gap-2">
+              <span>
+                List items on the receipt ({matched.length}{" "}
+                {matched.length === 1 ? "line" : "lines"})
+              </span>
+              <span className="font-medium">
+                {money(matchedTotalPence)} ·{" "}
+                {estimateDiffLabel(matchedTotalPence - estimatedPence)}
+              </span>
+            </li>
+            <li className="flex flex-wrap items-baseline justify-between gap-2">
+              <span>Paid for list items (paid total, less the extras)</span>
+              <span className="font-medium">
+                {money(listOnlyPaid)} ·{" "}
+                {estimateDiffLabel(listOnlyPaid - estimatedPence)}
+              </span>
+            </li>
+            <li className="flex flex-wrap items-baseline justify-between gap-2">
+              <span>
+                Extras not on the list ({notOnList.length}) — left out
+                above
+              </span>
+              <span className="font-medium">{money(extrasTotalPence)}</span>
+            </li>
+            <li className="flex flex-wrap items-baseline justify-between gap-2">
+              <span>Whole shop, extras included: paid vs estimated</span>
+              <span className="font-medium">
+                {money(paidPence)} ·{" "}
+                {estimateDiffLabel(paidPence - estimatedPence)}
+              </span>
+            </li>
+          </ul>
+          {receipt.totalPence != null &&
+            receipt.totalPence !== receipt.linesTotalPence && (
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                The receipt itself doesn't fully add up: its lines
+                total {money(receipt.linesTotalPence)} but its printed
+                total is {money(receipt.totalPence)} — a{" "}
+                {money(
+                  Math.abs(receipt.linesTotalPence - receipt.totalPence),
+                )}{" "}
+                gap — which is part of why the two list-only figures
+                above differ.
+              </p>
+            )}
+        </div>
+      )}
 
       <h4 className="mt-4 font-serif text-lg font-semibold">
         On the list and bought ({matched.length})
@@ -682,6 +800,17 @@ export function App() {
     onSuccess: invalidate,
     onError: (e) => setReceiptError(e.message),
   });
+  const rematchReceipt = useMutation({
+    mutationFn: async (receiptId: number) =>
+      await api.rematchReceipt({ receiptId }),
+    onSuccess: (r) => {
+      setReceiptNotice(
+        `Matching re-run: ${r.matched} receipt ${r.matched === 1 ? "line" : "lines"} matched the list, ${r.notOnList} not on the list, ${r.notBought} on the list but not bought.`,
+      );
+      invalidate();
+    },
+    onError: (e) => setReceiptError(e.message),
+  });
   const removeReceipt = useMutation({
     mutationFn: async (receiptId: number) =>
       await api.removeReceipt({ receiptId }),
@@ -783,6 +912,25 @@ export function App() {
       a.name.localeCompare(b.name),
     );
   }, [shops, openReceipt]);
+
+  // List-only estimate accuracy across the shops that have a
+  // receipt: each shop's list-only paid (paid total with the
+  // receipt's extras taken off) against its estimate, and the
+  // running average difference per shop.
+  const listOnlyAccuracy = useMemo(() => {
+    const diffs: number[] = [];
+    for (const s of shops) {
+      const paid = listOnlyPaidPence(s);
+      if (paid != null) diffs.push(paid - s.estimatedPence);
+    }
+    if (diffs.length === 0) return null;
+    const total = diffs.reduce((a, b) => a + b, 0);
+    return {
+      shopCount: diffs.length,
+      totalDiffPence: total,
+      averageDiffPence: Math.round(total / diffs.length),
+    };
+  }, [shops]);
 
   const weekTitles = useMemo(
     () => new Set(weekMeals.map((m) => m.title.toLowerCase())),
@@ -1806,6 +1954,8 @@ export function App() {
                       setMatch.mutate({ lineId, itemId })
                     }
                     matchDisabled={setMatch.isPending}
+                    onRematch={() => rematchReceipt.mutate(openReceipt.id)}
+                    rematchDisabled={rematchReceipt.isPending}
                   />
                   <button
                     type="button"
@@ -1843,11 +1993,31 @@ export function App() {
                     in total · paid{" "}
                     {money(shops.reduce((s, x) => s + x.paidPence, 0))}
                   </p>
+                  {listOnlyAccuracy && (
+                    <p className="mt-1 text-sm text-[var(--dim)]">
+                      List-only accuracy (extras left out): over the{" "}
+                      {listOnlyAccuracy.shopCount}{" "}
+                      {listOnlyAccuracy.shopCount === 1
+                        ? "shop"
+                        : "shops"}{" "}
+                      with a receipt, list items averaged{" "}
+                      {listOnlyAccuracy.averageDiffPence === 0
+                        ? "spot on against the estimate"
+                        : `${money(Math.abs(listOnlyAccuracy.averageDiffPence))} ${listOnlyAccuracy.averageDiffPence > 0 ? "over" : "under"} the estimate`}{" "}
+                      per shop (
+                      {estimateDiffLabel(listOnlyAccuracy.totalDiffPence)}{" "}
+                      in total).
+                    </p>
+                  )}
                   <ul className="mt-2 divide-y divide-[var(--border)]">
                     {shops.map((shop) => {
                       const diff = shop.paidPence - shop.estimatedPence;
                       const expanded = expandedShops.includes(shop.id);
                       const receipt = shop.receipt;
+                      const listPaid = listOnlyPaidPence(shop);
+                      const extrasTotal = receipt
+                        ? receiptListOnlyTotals(receipt).extrasTotalPence
+                        : 0;
                       return (
                         <li key={shop.id} className="py-3">
                           <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1876,6 +2046,16 @@ export function App() {
                               </span>
                             </p>
                           </div>
+                          {receipt && listPaid != null && (
+                            <p className="mt-1 text-sm text-[var(--dim)]">
+                              List items only: paid {money(listPaid)} vs{" "}
+                              {money(shop.estimatedPence)} estimated ·{" "}
+                              {estimateDiffLabel(
+                                listPaid - shop.estimatedPence,
+                              )}{" "}
+                              (extras {money(extrasTotal)} left out)
+                            </p>
+                          )}
                           <div className="mt-2 flex flex-wrap gap-2">
                             <button
                               type="button"
@@ -1941,10 +2121,16 @@ export function App() {
                                   </h3>
                                   <ReceiptComparison
                                     receipt={receipt}
+                                    estimatedPence={shop.estimatedPence}
+                                    paidPence={shop.paidPence}
                                     onMatch={(lineId, itemId) =>
                                       setMatch.mutate({ lineId, itemId })
                                     }
                                     matchDisabled={setMatch.isPending}
+                                    onRematch={() =>
+                                      rematchReceipt.mutate(receipt.id)
+                                    }
+                                    rematchDisabled={rematchReceipt.isPending}
                                   />
                                   <button
                                     type="button"

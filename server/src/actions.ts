@@ -793,66 +793,230 @@ async function noteBought(ctx: Ctx, row: ShoppingRow): Promise<void> {
 }
 
 // --- Receipts -------------------------------------------------------
-// A receipt line's name as printed ("ASDA Semi Skimmed Milk 4 Pints")
-// and a shopping-list line ("5 onions", ASDA detail "ASDA Onions 1kg")
-// meet on the same canonical key the rest of the app uses: pack sizes,
-// bare quantities and unit words are stripped first, then itemKeyOf
-// canonicalises and singularises what is left.
+// Receipt lines are printed in till shorthand ("JE MOZZARELL",
+// "GFY CFRAICHE", "EX ONIONS", "THIN CHILLIS") while the list carries
+// full names ("250 g mozzarella ball", ASDA detail "ASDA Mozzarella ·
+// 225g"), so exact-name matching misses almost everything. Both sides
+// are normalised to their core ingredient words and compared on word
+// overlap instead:
+//
+// - lower-cased, accents folded, pack sizes and bare numbers stripped
+//   (splitting on non-letters removes them wholesale);
+// - brand and store prefixes (ASDA, JE, GFY, EX …) and pack/quantity
+//   words (bag, pack, tin, handful …) dropped, along with vague
+//   descriptors that appear inconsistently (fresh, thin, deli);
+// - every word singularised, till truncations matched by prefix
+//   ("mozzarell" ~ "mozzarella"), and close synonyms folded together:
+//   herbs are parsley, a baguette is a sub roll, crème fraîche
+//   (CFRAICHE) is soured cream, a zinfandel is wine, pasta shapes
+//   count as pasta, and any named cheese counts as "cheese", so a
+//   bare CHEESE line can land on the mozzarella / Parmesan / cream
+//   cheese lines by best fit.
+//
+// A bare PASTA line is settled on the item's ASDA product (its
+// detail), never on its ingredient name: when the detail names a
+// pasta shape (tagliatelle) or pasta itself, the line matches that
+// item outright, because the product is what Josh actually bought.
+// An item whose name and detail name no pasta and no pasta shape —
+// a "Cooked rice" whose product is rice — scores nothing for a
+// pasta line, however the words fall.
+//
+// A line is scored against the item's name and its ASDA detail
+// separately (the detail counts a little less — it carries more
+// noise, like the "Red" in "Warm & Fruity Red Chillies", which must
+// not pull a RED BULL line onto the chillies). A pair matches at 0.5
+// or better. Assignment is best-fit in two passes: the strongest
+// pairings are settled first, spreading lines across distinct items
+// where the words allow, and only then may a further line land on an
+// item that already has one — the same receipt line twice (onions,
+// gnocchi, mushrooms) is two packs bought, not a duplicate error.
+// Where word scores tie, the closer price wins: a CHEESE line at
+// £2.74 is the Parmesan whose app price is £2.74.
 
-function receiptKeyOf(text: string): string {
-  const cleaned = text
-    .replace(
-      /\b\d+(?:\.\d+)?\s*(?:g|kg|ml|l|cl|pints?|tbsp|tsp|pack)\b/gi,
-      " ",
-    )
-    .replace(/\b\d+\b/g, " ");
-  return itemKeyOf(cleaned);
+const RECEIPT_DROP_WORDS = new Set([
+  // Store and brand prefixes printed on receipts and ASDA titles.
+  "asda", "je", "gfy", "ex", "elmlea", "mission",
+  // Grammar words that carry no identity.
+  "a", "an", "the", "at", "by", "of", "or", "and", "for", "any",
+  // Pack, container and quantity words.
+  "pack", "pk", "bag", "can", "tin", "bottle", "box", "jar", "tub",
+  "tray", "punnet", "carton", "pot", "handful",
+  // Vague descriptors that come and go between the two sides.
+  "fresh", "thin", "deli",
+]);
+
+// Till shorthand and near-synonyms, applied after singularising: each
+// word is replaced by the core words it stands for.
+const RECEIPT_WORD_ALIASES: Record<string, string[]> = {
+  chilly: ["chilli"],
+  herb: ["parsley"],
+  cfraiche: ["soured", "cream"],
+  fraiche: ["soured", "cream"],
+  baguette: ["sub", "roll"],
+};
+
+// Pasta shapes: an item (or line) naming one of these also counts as
+// "pasta", so a plain PASTA receipt line lands on the tagliatelle.
+const PASTA_SHAPES = new Set([
+  "tagliatelle", "spaghetti", "penne", "fusilli", "rigatoni",
+  "macaroni", "linguine", "fettuccine", "orzo", "lasagne", "farfalle",
+  "conchiglie", "bucatini", "pappardelle",
+]);
+
+// Whether a text names a pasta shape (tagliatelle, penne …),
+// tokenised the same way receiptTokensOf tokenises. Used to settle
+// bare PASTA lines on the item's ASDA product (see matchReceiptLines).
+function namesPastaShape(text: string): boolean {
+  const words = foldAccents(text.toLowerCase())
+    .replace(/&/g, " and ")
+    .split(/[^a-z]+/)
+    .filter((w) => w.length >= 2);
+  return words.some((w) => PASTA_SHAPES.has(singularWord(w)));
 }
 
-function keyTokens(key: string): Set<string> {
-  return new Set(key.split(" ").filter(Boolean));
+// Named cheeses: an item naming one also counts as "cheese", so a
+// bare CHEESE receipt line can match the cheese lines by best fit.
+const CHEESE_WORDS = new Set([
+  "mozzarella", "parmesan", "parmigiano", "cheddar", "brie",
+  "camembert", "feta", "halloumi", "mascarpone", "ricotta", "gouda",
+  "edam", "emmental", "pecorino", "manchego", "stilton", "gruyere",
+]);
+
+// The core ingredient words of a receipt line, a list item's name, or
+// its ASDA detail, normalised as described above.
+function receiptTokensOf(text: string): Set<string> {
+  const words = foldAccents(text.toLowerCase())
+    .replace(/&/g, " and ")
+    .split(/[^a-z]+/)
+    .filter((w) => w.length >= 2);
+  const tokens = new Set<string>();
+  for (const raw of words) {
+    const word = singularWord(raw);
+    const alias = RECEIPT_WORD_ALIASES[word];
+    for (const w of alias ?? [word]) {
+      if (!RECEIPT_DROP_WORDS.has(w)) tokens.add(w);
+    }
+  }
+  for (const t of [...tokens]) {
+    if (PASTA_SHAPES.has(t)) tokens.add("pasta");
+    if (t === "zinfandel" || t === "zinvandel") tokens.add("wine");
+    if (CHEESE_WORDS.has(t)) tokens.add("cheese");
+  }
+  return tokens;
 }
 
-// How alike two item keys are: the share of the larger key's words that
-// appear in both. 1 is the same words; a receipt line matches a list
-// item at 0.5 or better.
-function matchScore(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) return 0;
+// Two core words are the same word when they are equal, or when one
+// is the other with its tail cut off by the till (a truncation of at
+// least five letters: "mozzarell" printed for "mozzarella").
+function receiptWordsMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length >= 5 && b.startsWith(a)) return true;
+  if (b.length >= 5 && a.startsWith(b)) return true;
+  return false;
+}
+
+// Word overlap between a receipt line's words and one side of a list
+// item, as a Dice coefficient over the line's words that are found on
+// the item side: 1 is every word of both sides matching.
+function receiptDice(line: Set<string>, side: Set<string>): number {
+  if (line.size === 0 || side.size === 0) return 0;
   let shared = 0;
-  for (const t of a) if (b.has(t)) shared++;
+  for (const t of line) {
+    for (const u of side) {
+      if (receiptWordsMatch(t, u)) {
+        shared++;
+        break;
+      }
+    }
+  }
   if (shared === 0) return 0;
-  return shared / Math.max(a.size, b.size);
+  return (2 * shared) / (line.size + side.size);
 }
 
-// Greedy one-to-one matching of receipt lines to list items: the
-// strongest pairings are claimed first, and each list item can be
-// claimed by only one receipt line. Returns receipt line index ->
-// list item id.
+const RECEIPT_MATCH_THRESHOLD = 0.5;
+
+type ReceiptLineInput = { name: string; pricePence: number };
+type ReceiptItemInput = {
+  id: number;
+  name: string;
+  detail: string;
+  pricePence: number | null;
+};
+
+// Best-fit matching of receipt lines to list items, as described
+// above. Returns receipt line index -> list item id.
 function matchReceiptLines(
-  lineNames: string[],
-  listItems: { id: number; name: string; detail: string }[],
+  lines: ReceiptLineInput[],
+  listItems: ReceiptItemInput[],
 ): Map<number, number> {
-  const itemTokens = listItems.map((i) => ({
+  const items = listItems.map((i) => ({
     id: i.id,
-    tokens: keyTokens(receiptKeyOf(`${i.name} ${i.detail}`)),
+    pricePence: i.pricePence,
+    nameTokens: receiptTokensOf(i.name),
+    detailTokens: receiptTokensOf(i.detail),
+    // Whether the item's ASDA product (its detail) is a pasta
+    // product: it names a pasta shape or pasta itself.
+    detailIsPasta:
+      namesPastaShape(i.detail) || receiptTokensOf(i.detail).has("pasta"),
   }));
-  const pairs: { line: number; itemId: number; score: number }[] = [];
-  lineNames.forEach((name, line) => {
-    const tokens = keyTokens(receiptKeyOf(name));
-    for (const item of itemTokens) {
-      const score = matchScore(tokens, item.tokens);
-      if (score >= 0.5) pairs.push({ line, itemId: item.id, score });
+  type Pair = {
+    line: number;
+    itemId: number;
+    score: number;
+    priceDiff: number;
+  };
+  const pairsByLine = new Map<number, Pair[]>();
+  lines.forEach((line, li) => {
+    const tokens = receiptTokensOf(line.name);
+    for (const item of items) {
+      let score = Math.max(
+        receiptDice(tokens, item.nameTokens),
+        receiptDice(tokens, item.detailTokens) * 0.85,
+      );
+      // A bare PASTA line (just "pasta" once the store prefix is
+      // dropped) is the till's word for whatever pasta product was
+      // bought. Settle it on the ASDA product: an item whose detail
+      // is a pasta product matches outright, whatever its ingredient
+      // name says — the tagliatelle line is named "Cooked rice", and
+      // only its product ("ASDA Tagliatelle · 500g") says what it
+      // is. The name side plays no part here, so an item that is
+      // rice in name and product alike can never take a pasta line.
+      if (tokens.size === 1 && tokens.has("pasta") && item.detailIsPasta) {
+        score = Math.max(score, 1);
+      }
+      if (score < RECEIPT_MATCH_THRESHOLD) continue;
+      const pair: Pair = {
+        line: li,
+        itemId: item.id,
+        score,
+        priceDiff:
+          item.pricePence != null
+            ? Math.abs(line.pricePence - item.pricePence)
+            : Number.POSITIVE_INFINITY,
+      };
+      const arr = pairsByLine.get(li);
+      if (arr) arr.push(pair);
+      else pairsByLine.set(li, [pair]);
     }
   });
-  pairs.sort((a, b) => b.score - a.score);
-  const usedLines = new Set<number>();
-  const usedItems = new Set<number>();
+  const byBestFit = (a: Pair, b: Pair) =>
+    b.score - a.score || a.priceDiff - b.priceDiff;
   const matches = new Map<number, number>();
-  for (const p of pairs) {
-    if (usedLines.has(p.line) || usedItems.has(p.itemId)) continue;
-    usedLines.add(p.line);
-    usedItems.add(p.itemId);
+  const claimedItems = new Set<number>();
+  // First pass: settle the strongest pairings, one line per item, so
+  // lines spread across the distinct items they could belong to.
+  const allPairs = [...pairsByLine.values()].flat().sort(byBestFit);
+  for (const p of allPairs) {
+    if (matches.has(p.line) || claimedItems.has(p.itemId)) continue;
     matches.set(p.line, p.itemId);
+    claimedItems.add(p.itemId);
+  }
+  // Second pass: a line whose items are all claimed already is a
+  // second pack of one of them — match it to its best fit anyway.
+  for (const [li, pairs] of pairsByLine) {
+    if (matches.has(li)) continue;
+    const best = [...pairs].sort(byBestFit)[0];
+    if (best) matches.set(li, best.itemId);
   }
   return matches;
 }
@@ -871,6 +1035,13 @@ type ListSideItem = {
   name: string;
   detail: string;
   pricePence: number | null;
+  // Live shopping-list lines carry whether Josh has ticked them off;
+  // a finished shop's snapshot rows leave this undefined — every
+  // snapshot item was ticked when the shop was finished. An item only
+  // counts as bought when it was ticked: Josh only ticks something
+  // off if he got it, so a stored match against an item that is no
+  // longer ticked is not shown as a match.
+  ticked?: boolean;
 };
 
 // Shape one receipt for the client: its lines with their matches
@@ -894,14 +1065,19 @@ async function receiptOutFor(
       : null,
     listItems,
     lines: lines.map((l) => {
-      const item =
+      const rawItem =
         l.matchedItemId != null ? byId.get(l.matchedItemId) : undefined;
+      // Only a ticked item counts as bought (see ListSideItem): a
+      // match against a live item Josh has since unticked is shown
+      // as no match, so the line falls under "bought, not on the
+      // list" and the item under "on the list, not bought".
+      const item = rawItem?.ticked === false ? undefined : rawItem;
       return {
         id: l.id,
         name: l.name,
         qty: l.qty,
         pricePence: l.pricePence,
-        matchedItemId: l.matchedItemId,
+        matchedItemId: item != null ? l.matchedItemId : null,
         matchedName: item?.name ?? null,
         listPricePence: item?.pricePence ?? null,
         priceDiffPence:
@@ -963,6 +1139,7 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
     name: i.name,
     detail: i.detail,
     pricePence: i.pricePence,
+    ticked: i.ticked === 1,
   }));
   const receiptByShop = new Map<number, z.infer<typeof receiptOut>>();
   let openReceipt: z.infer<typeof receiptOut> | null = null;
@@ -2338,11 +2515,12 @@ export const Actions = {
           .where(eq(schema.receiptLines.receiptId, receipt.id))
           .orderBy(asc(schema.receiptLines.id));
         const auto = matchReceiptLines(
-          lines.map((l) => l.name),
+          lines.map((l) => ({ name: l.name, pricePence: l.pricePence })),
           ticked.map((row) => ({
             id: snapshotIds.get(row.id) ?? row.id,
             name: row.name,
             detail: row.detail,
+            pricePence: row.pricePence,
           })),
         );
         const statements: BatchItem<"sqlite">[] = [
@@ -2378,7 +2556,7 @@ export const Actions = {
   }),
 
   uploadReceipt: defineAction({
-    description: "Reads a receipt photo (JPEG or PNG) with vision inference and stores its lines as a receipt: with shopId null it becomes the receipt of the shop still in progress, matched against the live shopping list; with a shopId it attaches to that finished shop, matched against the shop's item snapshot. Replaces any receipt already stored for the same target. Nothing on the shopping list is changed — no ticks, no deletions.",
+    description: "Reads a receipt photo (JPEG or PNG) with vision inference and stores its lines as a receipt: with shopId null it becomes the receipt of the shop still in progress, matched against the ticked items of the live shopping list (only a ticked item counts as bought — Josh only ticks something off if he got it); with a shopId it attaches to that finished shop, matched against the shop's item snapshot. Replaces any receipt already stored for the same target. Nothing on the shopping list is changed — no ticks, no deletions.",
     request: z.object({
       dataBase64: z.string().min(1).max(12000000),
       mimeType: z.string().max(100),
@@ -2408,7 +2586,19 @@ export const Actions = {
           .from(schema.shopItems)
           .where(eq(schema.shopItems.shopId, args.shopId));
       } else {
-        listSide = await db.select().from(schema.shoppingItems);
+        // The shop still in progress: only ticked items count as
+        // bought, so only they are offered to the matcher. A receipt
+        // line that merely resembles an unticked item stays unmatched
+        // rather than marking that item bought.
+        listSide = (await db.select().from(schema.shoppingItems))
+          .filter((i) => i.ticked === 1)
+          .map((i) => ({
+            id: i.id,
+            name: i.name,
+            detail: i.detail,
+            pricePence: i.pricePence,
+            ticked: true,
+          }));
       }
       const extracted = await ctx.inference.complete(
         "This is a photo of a supermarket receipt (ASDA, in the UK). Read every item line on it. For each line give the item name exactly as printed, the quantity bought (1 unless the line shows a quantity such as '2 x'), and the total price charged for that line in pence (£1.85 is 185). Skip discount, savings, coupon, VAT, loyalty-points, subtotal, payment and change lines — only actual items bought. Also give the shop's name if it is printed, and the final total paid in pence; if the total cannot be read, return null for it. If part of a line is hard to read, give your best reading of it rather than skipping the line.",
@@ -2436,7 +2626,10 @@ export const Actions = {
           "No items could be read from that photo — try a flatter, clearer shot of the whole receipt.",
         );
       const matches = matchReceiptLines(
-        extracted.lines.map((l) => l.name),
+        extracted.lines.map((l) => ({
+          name: l.name,
+          pricePence: l.pricePence,
+        })),
         listSide,
       );
       // Keep the photo itself so Josh can look back at the receipt.
@@ -2504,7 +2697,7 @@ export const Actions = {
   }),
 
   setReceiptLineMatch: defineAction({
-    description: "Sets (or clears, with itemId null) which list item a receipt line is matched against — Josh's correction of the automatic match. The item must be on the receipt's own list side (the live list for an open receipt, the shop's snapshot for a finished shop's), and a list item can be matched by only one line: any line already matched to it is unmatched.",
+    description: "Sets (or clears, with itemId null) which list item a receipt line is matched against — Josh's correction of the automatic match. The item must be on the receipt's own list side (the live list for an open receipt, the shop's snapshot for a finished shop's). Several lines may match the same item: two lines for one item are two packs bought, not a duplicate.",
     request: z.object({
       lineId: z.number().int().positive(),
       itemId: z.number().int().positive().nullable(),
@@ -2536,20 +2729,8 @@ export const Actions = {
             : await db.select().from(schema.shoppingItems);
         if (!side.some((i) => i.id === args.itemId))
           throw new Error("That item isn't on this receipt's list.");
-        // Keep the matching one-to-one: free the item from any other
-        // line of this receipt first.
-        const siblings = await db
-          .select()
-          .from(schema.receiptLines)
-          .where(eq(schema.receiptLines.receiptId, receipt.id));
-        for (const sib of siblings) {
-          if (sib.id !== line.id && sib.matchedItemId === args.itemId) {
-            await db
-              .update(schema.receiptLines)
-              .set({ matchedItemId: null })
-              .where(eq(schema.receiptLines.id, sib.id));
-          }
-        }
+        // No one-to-one rule to enforce: another line already matched
+        // to this item is a second pack of it and keeps its match.
       }
       await db
         .update(schema.receiptLines)
@@ -2557,6 +2738,61 @@ export const Actions = {
         .where(eq(schema.receiptLines.id, line.id));
       ctx.invalidateQueries();
       return OK;
+    },
+  }),
+
+  rematchReceipt: defineAction({
+    description: "Re-runs the automatic receipt matching for one stored receipt, overwriting every line's match with the current best fit: against the shop's item snapshot for a finished shop's receipt, or against the ticked items of the live shopping list for the receipt of the shop still in progress (an unticked item never counts as bought). Only the lines' matches change — shop totals, the shopping list, recipes, cupboard and stored prices are untouched.",
+    request: z.object({ receiptId: z.number().int().positive() }),
+    response: z.object({
+      matched: z.number(),
+      notOnList: z.number(),
+      notBought: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const receipt = (
+        await db
+          .select()
+          .from(schema.receipts)
+          .where(eq(schema.receipts.id, args.receiptId))
+      )[0];
+      if (!receipt) throw new Error("That receipt no longer exists.");
+      const lines = await db
+        .select()
+        .from(schema.receiptLines)
+        .where(eq(schema.receiptLines.receiptId, receipt.id))
+        .orderBy(asc(schema.receiptLines.id));
+      let side: ReceiptItemInput[];
+      if (receipt.shopId != null) {
+        side = await db
+          .select()
+          .from(schema.shopItems)
+          .where(eq(schema.shopItems.shopId, receipt.shopId));
+      } else {
+        side = (await db.select().from(schema.shoppingItems)).filter(
+          (i) => i.ticked === 1,
+        );
+      }
+      const matches = matchReceiptLines(
+        lines.map((l) => ({ name: l.name, pricePence: l.pricePence })),
+        side,
+      );
+      const statements: BatchItem<"sqlite">[] = lines.map((line, idx) =>
+        db
+          .update(schema.receiptLines)
+          .set({ matchedItemId: matches.get(idx) ?? null })
+          .where(eq(schema.receiptLines.id, line.id)),
+      );
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      ctx.invalidateQueries();
+      const matchedItemIds = new Set(matches.values());
+      return {
+        matched: matches.size,
+        notOnList: lines.length - matches.size,
+        notBought: side.filter((i) => !matchedItemIds.has(i.id)).length,
+      };
     },
   }),
 
