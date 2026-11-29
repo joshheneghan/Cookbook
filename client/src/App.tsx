@@ -472,8 +472,8 @@ function ReceiptLineRow({
 
 // The line-by-line comparison of one receipt against its list: what
 // was on the list and bought (with the price actually paid against
-// the app's ASDA price), what was on the list but not bought, and
-// what was bought that was never on the list.
+// the app's ASDA price), and what was bought that was never on the
+// list.
 function ReceiptComparison({
   receipt,
   onMatch,
@@ -499,10 +499,6 @@ function ReceiptComparison({
     receiptListOnlyTotals(receipt);
   const listOnlyPaid =
     paidPence != null ? paidPence - extrasTotalPence : null;
-  const matchedIds = new Set(
-    matched.map((l) => l.matchedItemId).filter((id) => id != null),
-  );
-  const notBought = receipt.listItems.filter((i) => !matchedIds.has(i.id));
   return (
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -612,39 +608,6 @@ function ReceiptComparison({
               onMatch={onMatch}
               disabled={matchDisabled}
             />
-          ))}
-        </ul>
-      )}
-
-      <h4 className="mt-4 font-serif text-lg font-semibold">
-        On the list, not bought ({notBought.length})
-      </h4>
-      {notBought.length === 0 ? (
-        <p className="mt-1 text-sm text-[var(--dim)]">
-          Everything on the list is on the receipt.
-        </p>
-      ) : (
-        <ul className="mt-1 divide-y divide-[var(--border)]">
-          {notBought.map((i) => (
-            <li
-              key={i.id}
-              className="flex flex-wrap items-baseline justify-between gap-2 py-2"
-            >
-              <p>
-                {i.name}
-                {i.detail && (
-                  <span className="text-sm text-[var(--dim)]">
-                    {" "}
-                    · {i.detail}
-                  </span>
-                )}
-              </p>
-              {i.pricePence != null && (
-                <p className="text-sm text-[var(--dim)]">
-                  app price {money(i.pricePence)}
-                </p>
-              )}
-            </li>
           ))}
         </ul>
       )}
@@ -1886,8 +1849,8 @@ export function App() {
               <p className="mt-1 text-sm text-[var(--dim)]">
                 Upload the receipt before you finish the shop and the app
                 reads it line by line, then compares it with the shopping
-                list: what was bought, what wasn't, what was bought that
-                wasn't on the list, and what each thing actually cost
+                list: what was on the list and bought, what was bought
+                that wasn't on the list, and what each thing actually cost
                 against its ASDA price in the app. Nothing is ticked off
                 or removed — finishing the shop works exactly as before,
                 and the receipt moves into the history with it.
@@ -1969,7 +1932,7 @@ export function App() {
             </section>
 
             {/* Shop history: every finished shop, estimated vs paid,
-                its items, and its receipt comparison when it has one */}
+                and its receipt comparison when it has one */}
             <section
               aria-label="Shop history"
               className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
@@ -2063,7 +2026,7 @@ export function App() {
                               aria-expanded={expanded}
                               className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm font-medium"
                             >
-                              {expanded ? "Hide details" : "Items & receipt"}
+                              {expanded ? "Hide details" : "Receipt"}
                             </button>
                             {!receipt && (
                               <button
@@ -2078,44 +2041,8 @@ export function App() {
                           </div>
                           {expanded && (
                             <div className="mt-3 border-t border-[var(--border)] pt-3">
-                              {shop.items.length > 0 ? (
-                                <>
-                                  <h3 className="font-serif text-lg font-semibold">
-                                    Items bought
-                                  </h3>
-                                  <ul className="mt-1 divide-y divide-[var(--border)]">
-                                    {shop.items.map((i) => (
-                                      <li
-                                        key={i.id}
-                                        className="flex flex-wrap items-baseline justify-between gap-2 py-1.5"
-                                      >
-                                        <p>
-                                          {i.name}
-                                          {i.detail && (
-                                            <span className="text-sm text-[var(--dim)]">
-                                              {" "}
-                                              · {i.detail}
-                                            </span>
-                                          )}
-                                        </p>
-                                        {i.pricePence != null && (
-                                          <p className="text-sm text-[var(--dim)]">
-                                            {money(i.pricePence)}
-                                          </p>
-                                        )}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </>
-                              ) : (
-                                <p className="text-sm text-[var(--dim)]">
-                                  This shop was finished before the app
-                                  kept the item list — only its totals
-                                  were recorded.
-                                </p>
-                              )}
                               {receipt ? (
-                                <div className="mt-4">
+                                <div>
                                   <h3 className="font-serif text-lg font-semibold">
                                     Receipt comparison
                                   </h3>
@@ -2143,13 +2070,11 @@ export function App() {
                                   </button>
                                 </div>
                               ) : (
-                                shop.items.length > 0 && (
-                                  <p className="mt-3 text-sm text-[var(--dim)]">
-                                    No receipt for this shop yet — add one
-                                    above to compare what was on the list
-                                    with what was actually bought.
-                                  </p>
-                                )
+                                <p className="text-sm text-[var(--dim)]">
+                                  No receipt for this shop yet — add one
+                                  above to compare what was on the list
+                                  with what was actually bought.
+                                </p>
                               )}
                             </div>
                           )}
