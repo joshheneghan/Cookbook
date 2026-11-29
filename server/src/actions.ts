@@ -65,6 +65,22 @@ SEED_WEEK,
 
 const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 
+// The supermarket sections a shopping item can sit in, in walk order.
+// Must match SHOP_GROUPS in the client, which renders the sections and
+// offers them in the item edit form. "" on a stored item means the
+// client groups it automatically by keyword matching.
+const SHOP_GROUPS = [
+  "Fruit & veg",
+  "Meat & fish",
+  "Dairy & eggs",
+  "Bakery",
+  "Frozen",
+  "Store cupboard",
+  "Drinks",
+  "Household",
+  "Everything else",
+] as const;
+
 const recipeOut = z.object({
   id: z.number(),
   title: z.string(),
@@ -91,6 +107,7 @@ const weekMealOut = z.object({
 const shoppingItemOut = z.object({
   id: z.number(),
   name: z.string(),
+  category: z.string(),
   forDish: z.string(),
   detail: z.string(),
   pantry: z.boolean(),
@@ -835,6 +852,7 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
       return {
         id: i.id,
         name: i.name,
+        category: i.category,
         forDish: i.forDish,
         detail: i.detail,
         pantry: i.pantry === 1,
@@ -1672,10 +1690,11 @@ export const Actions = {
   }),
 
   updateShoppingItem: defineAction({
-    description: "Edits one shopping list item in place: its ingredient name, its ASDA product detail, its quantity and unit, and its ASDA price in pence (null clears the price; a blank quantity makes the line uncounted). The amount already had is kept but clamped to the new quantity, and the line stays fully ticked only if that amount still covers the whole line. Totals are derived from the stored items on read, so they update from the edited values.",
+    description: "Edits one shopping list item in place: its ingredient name, its category (the supermarket section it sits in; blank means the client groups it automatically), its ASDA product detail, its quantity and unit, and its ASDA price in pence (null clears the price; a blank quantity makes the line uncounted). The amount already had is kept but clamped to the new quantity, and the line stays fully ticked only if that amount still covers the whole line. Totals are derived from the stored items on read, so they update from the edited values.",
     request: z.object({
       id: z.number().int().positive(),
       name: z.string().trim().min(1).max(200),
+      category: z.enum(["", ...SHOP_GROUPS]),
       detail: z.string().trim().max(200),
       pricePence: z.number().int().min(0).max(100000).nullable(),
       qty: z.number().min(0).max(1000000).nullable(),
@@ -1724,6 +1743,7 @@ export const Actions = {
         .update(schema.shoppingItems)
         .set({
           name,
+          category: args.category,
           detail: args.detail,
           pricePence: args.pricePence,
           qty,

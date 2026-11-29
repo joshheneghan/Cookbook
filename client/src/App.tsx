@@ -38,6 +38,21 @@ type SortKey =
   | "least-eaten"
   | "most-eaten";
 
+// The cookbook's pages. Home is the landing screen; the other four are
+// the sections Josh asked for, in his order. Every page carries the same
+// navigation bar, so any page is reachable from any other. `label` is
+// the short form the nav bar shows; `full` is the page's own name, used
+// for the home-screen menu and the nav buttons' accessible names.
+type Page = "home" | "week" | "shopping" | "cupboard" | "recipes";
+
+const PAGES: { key: Page; label: string; full: string }[] = [
+  { key: "home", label: "Home", full: "Home" },
+  { key: "week", label: "This week", full: "What we're eating this week" },
+  { key: "shopping", label: "Shopping list", full: "Shopping list" },
+  { key: "cupboard", label: "Cupboard", full: "Your cupboard" },
+  { key: "recipes", label: "Recipes", full: "Recipes" },
+];
+
 function fmtDate(iso: string | null): string {
   if (!iso) return "Not logged yet";
   const d = new Date(`${iso}T00:00:00`);
@@ -179,11 +194,12 @@ function isPartial(item: ShoppingItem): boolean {
 
 // Shopping list groups, in the order you'd walk a supermarket. Items are
 // sorted into a group by keyword matching on the ingredient name and the
-// ASDA product title; the groups are display-only — the stored list,
-// prices and ticks are untouched. Earlier groups win, so "chicken stock"
-// lands in Store cupboard (stock) rather than Meat & fish, "chopped
-// tomatoes" (tinned) in Store cupboard rather than Fruit & veg, and
-// anything frozen in Frozen.
+// ASDA product title — unless Josh has set the item's category himself in
+// its Edit form, in which case that stored choice wins. Keyword grouping
+// itself is display-only — prices and ticks are untouched. Earlier
+// groups win, so "chicken stock" lands in Store cupboard (stock) rather
+// than Meat & fish, "chopped tomatoes" (tinned) in Store cupboard rather
+// than Fruit & veg, and anything frozen in Frozen.
 const SHOP_GROUPS = [
   "Fruit & veg",
   "Meat & fish",
@@ -297,6 +313,11 @@ const GROUP_KEYWORDS: [ShopGroup, string[]][] = [
 ];
 
 function itemGroup(item: ShoppingItem): ShopGroup {
+  // A category Josh set himself in the Edit form always wins; a blank
+  // one falls through to the keyword matching below.
+  if ((SHOP_GROUPS as readonly string[]).includes(item.category)) {
+    return item.category as ShopGroup;
+  }
   const hay = ` ${`${item.name} ${item.detail}`
     .toLowerCase()
     .replace(/[^a-zà-ÿ0-9]+/g, " ")} `;
@@ -406,6 +427,7 @@ export function App() {
     mutationFn: async (v: {
       id: number;
       name: string;
+      category: (typeof SHOP_GROUPS)[number] | "";
       detail: string;
       pricePence: number | null;
       qty: number | null;
@@ -457,6 +479,7 @@ export function App() {
   const [completeness, setCompleteness] = useState<string>("All");
   const [sort, setSort] = useState<SortKey>("az");
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [page, setPage] = useState<Page>("home");
   const [pick, setPick] = useState<Recipe | null>(null);
   const [extraName, setExtraName] = useState("");
   const [extraPrice, setExtraPrice] = useState("");
@@ -666,6 +689,24 @@ export function App() {
       selected ? [...sel, id] : sel.filter((x) => x !== id),
     );
 
+  // Page navigation: every page is reachable from every page via the
+  // nav bar. Leaving the shopping page ends cupboard-selection mode —
+  // its floating action bar belongs to that page — and each new page
+  // starts at the top.
+  const goTo = (p: Page) => {
+    setPage(p);
+    if (p !== "shopping") {
+      setCupboardMode(false);
+      setCupboardSel([]);
+      setCupboardError("");
+    }
+    window.scrollTo({ top: 0 });
+  };
+
+  const cupboardHaveCount = cupboard.filter(
+    (c) => c.status === "have",
+  ).length;
+
   const renderRow = (item: ShoppingItem) => (
     <ShoppingRow
       key={item.id}
@@ -720,6 +761,34 @@ export function App() {
 
         {data && data.seeded && (
           <>
+            {/* Page navigation — shown on every page, so any page can
+                be reached from any other */}
+            <nav
+              aria-label="Cookbook pages"
+              className="sticky top-0 z-30 -mx-4 border-b border-[var(--border)] bg-[var(--bg)] px-4 py-2"
+            >
+              <div className="flex flex-wrap gap-1.5">
+                {PAGES.map((p) => (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => goTo(p.key)}
+                    aria-label={p.full}
+                    aria-current={page === p.key ? "page" : undefined}
+                    className={
+                      page === p.key
+                        ? "rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-white"
+                        : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-sm font-medium"
+                    }
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </nav>
+
+            {page === "home" && (
+              <>
             {/* This week's dinner cost — headline figure with price refresh */}
             <section
               aria-label="Cost of this week's dinners"
@@ -752,7 +821,7 @@ export function App() {
                             totals.priced < items.length
                               ? " — the total grows as the rest get priced"
                               : ""
-                          }. Tick off what you already have below, then refresh the price to see what the week will actually cost.`}
+                          }. Tick off what you already have on the Shopping list, then refresh the price to see what the week will actually cost.`}
                     </p>
                   </>
                 )}
@@ -778,11 +847,107 @@ export function App() {
               </div>
             </section>
 
-            {/* This week's food */}
-            <section aria-label="This week's food" className="pt-5">
+            {/* Home menu: the four pages, in the order Josh asked for,
+                each with a live one-line summary */}
+            <section aria-label="Cookbook sections" className="pt-5">
+              <ul className="grid gap-3">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => goTo("week")}
+                    aria-label="What we're eating this week"
+                    className="flex w-full items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+                  >
+                    <span>
+                      <span className="block font-serif text-xl font-semibold">
+                        What we're eating this week
+                      </span>
+                      <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                        {weekMeals.length === 0
+                          ? "Nothing planned yet"
+                          : `${weekMeals.length} ${weekMeals.length === 1 ? "meal" : "meals"} planned${data.weekOf ? ` · week of ${fmtShort(data.weekOf)}` : ""}`}
+                      </span>
+                    </span>
+                    <span aria-hidden="true" className="text-xl text-[var(--dim)]">
+                      →
+                    </span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => goTo("shopping")}
+                    aria-label="Shopping list"
+                    className="flex w-full items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+                  >
+                    <span>
+                      <span className="block font-serif text-xl font-semibold">
+                        Shopping list
+                      </span>
+                      <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                        {items.length === 0
+                          ? "Nothing on the list"
+                          : `${items.length} ${items.length === 1 ? "item" : "items"} · ${money(totals.remaining)} still to buy`}
+                      </span>
+                    </span>
+                    <span aria-hidden="true" className="text-xl text-[var(--dim)]">
+                      →
+                    </span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => goTo("cupboard")}
+                    aria-label="Your cupboard"
+                    className="flex w-full items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+                  >
+                    <span>
+                      <span className="block font-serif text-xl font-semibold">
+                        Your cupboard
+                      </span>
+                      <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                        {cupboardHaveCount === 0
+                          ? "Nothing tracked yet"
+                          : `${cupboardHaveCount} ${cupboardHaveCount === 1 ? "thing" : "things"} believed in stock`}
+                      </span>
+                    </span>
+                    <span aria-hidden="true" className="text-xl text-[var(--dim)]">
+                      →
+                    </span>
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => goTo("recipes")}
+                    aria-label="Recipes"
+                    className="flex w-full items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 text-left"
+                  >
+                    <span>
+                      <span className="block font-serif text-xl font-semibold">
+                        Recipes
+                      </span>
+                      <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                        {recipes.length}{" "}
+                        {recipes.length === 1 ? "recipe" : "recipes"} saved
+                      </span>
+                    </span>
+                    <span aria-hidden="true" className="text-xl text-[var(--dim)]">
+                      →
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+              </>
+            )}
+
+            {page === "week" && (
+            <section aria-label="What we're eating this week" className="pt-5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="font-serif text-2xl font-semibold">
-                  This week's food
+                  What we're eating this week
                 </h2>
                 {data.weekOf && (
                   <p className="text-sm text-[var(--dim)]">
@@ -792,8 +957,8 @@ export function App() {
               </div>
               {weekMeals.length === 0 ? (
                 <p className="mt-2 text-[var(--dim)]">
-                  Nothing planned yet. Add a dish from any recipe below with
-                  "+ This week".
+                  Nothing planned yet. Add a dish from the Recipes page
+                  with "+ This week".
                 </p>
               ) : (
                 <ul className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -880,7 +1045,10 @@ export function App() {
                 </ul>
               )}
             </section>
+            )}
 
+            {page === "shopping" && (
+              <>
             {/* Shopping list */}
             <section
               aria-label="Shopping list"
@@ -1090,7 +1258,7 @@ export function App() {
               {items.length === 0 ? (
                 <p className="mt-4 text-[var(--dim)]">
                   The list builds itself from this week's dishes. Add dishes
-                  above, or pop an extra in below.
+                  on the Recipes page, or pop an extra in below.
                 </p>
               ) : (
                 <div className="mt-2">
@@ -1243,15 +1411,18 @@ export function App() {
                 </ul>
               </section>
             )}
+              </>
+            )}
 
-            {/* In the cupboard: the running guess at what's in stock,
-                built from ticks, cupboard removals and finished shops */}
+            {page === "cupboard" && (
+            /* Your cupboard: the running guess at what's in stock,
+               built from ticks, cupboard removals and finished shops */
             <section
-              aria-label="In the cupboard"
+              aria-label="Your cupboard"
               className="mt-8 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5"
             >
               <h2 className="font-serif text-2xl font-semibold">
-                In the cupboard
+                Your cupboard
               </h2>
               {cupboard.length === 0 ? (
                 <p className="mt-1 text-sm text-[var(--dim)]">
@@ -1380,8 +1551,10 @@ export function App() {
                 </>
               )}
             </section>
+            )}
 
-            {/* Pick tonight */}
+            {page === "home" && (
+            /* Pick tonight's dinner — lives on the home page */
             <section aria-label="Pick tonight's dinner" className="mt-8">
               <div className="flex flex-wrap items-center gap-3">
                 <button
@@ -1418,11 +1591,12 @@ export function App() {
                 </button>
               )}
             </section>
+            )}
 
-            {/* Recipes */}
+            {page === "recipes" && (
             <section aria-label="Recipes" className="mt-10">
               <h2 className="font-serif text-2xl font-semibold">
-                All recipes{" "}
+                Recipes{" "}
                 <span className="text-base font-normal text-[var(--dim)]">
                   ({recipes.length})
                 </span>
@@ -1575,6 +1749,7 @@ export function App() {
                 New saves are picked up by the weekly check on Sundays.
               </p>
             </section>
+            )}
           </>
         )}
       </main>
@@ -1627,6 +1802,7 @@ function ShoppingRow({
   onPrice: (pricePence: number | null) => void;
   onEdit: (v: {
     name: string;
+    category: ShopGroup | "";
     detail: string;
     pricePence: number | null;
     qty: number | null;
@@ -1647,6 +1823,7 @@ function ShoppingRow({
   const [showDetail, setShowDetail] = useState(false);
   const [editingItem, setEditingItem] = useState(false);
   const [editName, setEditName] = useState("");
+  const [editCategory, setEditCategory] = useState<ShopGroup | "">("");
   const [editDetail, setEditDetail] = useState("");
   const [editQty, setEditQty] = useState("");
   const [editUnit, setEditUnit] = useState("");
@@ -1675,6 +1852,11 @@ function ShoppingRow({
 
   const openEdit = () => {
     setEditName(item.name);
+    setEditCategory(
+      (SHOP_GROUPS as readonly string[]).includes(item.category)
+        ? (item.category as ShopGroup)
+        : "",
+    );
     setEditDetail(item.detail);
     setEditQty(item.qty != null ? String(item.qty) : "");
     setEditUnit(item.unit);
@@ -1713,6 +1895,7 @@ function ShoppingRow({
     setEditError("");
     onEdit({
       name,
+      category: editCategory,
       detail: editDetail.trim(),
       pricePence,
       qty,
@@ -1918,6 +2101,34 @@ function ShoppingRow({
                 onChange={(e) => setEditName(e.target.value)}
                 className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
               />
+            </div>
+            <div className="mt-2">
+              <label
+                htmlFor={`edit-category-${item.id}`}
+                className="text-sm font-medium"
+              >
+                Category
+              </label>
+              <select
+                id={`edit-category-${item.id}`}
+                value={editCategory}
+                onChange={(e) =>
+                  setEditCategory(e.target.value as ShopGroup | "")
+                }
+                className="mt-0.5 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5"
+              >
+                <option value="">Automatic</option>
+                {SHOP_GROUPS.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-sm text-[var(--dim)]">
+                {editCategory
+                  ? `This item will sit under ${editCategory}.`
+                  : `Automatic puts it under ${itemGroup(item)}.`}
+              </p>
             </div>
             <div className="mt-2">
               <label

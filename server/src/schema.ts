@@ -9,6 +9,9 @@
 // shoppingItems: the tick-off shopping list. pricePence is null until a real
 // ASDA price is supplied (weekly price check or a manual edit); unpriced
 // items are excluded from totals. ticked persists across devices.
+// category is Josh's own override of the supermarket section the line
+// sits in (one of the client's SHOP_GROUPS names); "" means automatic —
+// the client groups it by keyword matching on the name/detail instead.
 // Partial ticks: qty/unit are the line's total amount in canonical units
 // (null qty = the line carries no countable amount); haveQty is how much
 // of it Josh already has. ticked means "fully have it" — for a counted
@@ -50,6 +53,7 @@ export const weekMeals = sqliteTable("week_meals", {
 export const shoppingItems = sqliteTable("shopping_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
+  category: text("category").notNull().default(""),
   forDish: text("for_dish").notNull().default(""),
   detail: text("detail").notNull().default(""),
   pantry: integer("pantry").notNull().default(0),
