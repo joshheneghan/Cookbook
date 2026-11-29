@@ -64,6 +64,13 @@
       "when": 1795949880507,
       "tag": "0009_add_shop_items_and_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795993497438,
+      "tag": "0010_add_recipe_rating",
+      "breakpoints": true
     }
   ]
 }

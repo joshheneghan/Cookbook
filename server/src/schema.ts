@@ -37,6 +37,12 @@ export const recipes = sqliteTable("recipes", {
   platform: text("platform").notNull().default(""),
   savedAt: text("saved_at").notNull().default(""),
   lastAte: text("last_ate"),
+  // Josh's verdict on the dish: "" = not rated yet, "liked", "disliked".
+  // Disliked recipes are only rarely suggested again (the tonight picker
+  // weights them right down, and meal planning avoids them).
+  rating: text("rating", { enum: ["", "liked", "disliked"] })
+    .notNull()
+    .default(""),
   notes: text("notes").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()

@@ -110,6 +110,7 @@ const recipeOut = z.object({
   platform: z.string(),
   savedAt: z.string(),
   lastAte: z.string().nullable(),
+  rating: z.enum(["", "liked", "disliked"]),
   notes: z.string(),
   completeness: z.enum(["full", "ingredients-only", "link-only"]),
 });
@@ -1278,6 +1279,7 @@ async function loadCookbook(ctx: Ctx): Promise<CookbookResponse> {
         platform: r.platform,
         savedAt: r.savedAt,
         lastAte: r.lastAte,
+        rating: r.rating,
         notes: r.notes,
         completeness: completenessOf(ingredients, method),
       };
@@ -2888,6 +2890,29 @@ export const Actions = {
         .update(schema.recipes)
         .set({ lastAte: args.date })
         .where(eq(schema.recipes.id, id));
+      ctx.invalidateQueries();
+      return OK;
+    },
+  }),
+
+  setRecipeRating: defineAction({
+    description: "Records Josh's verdict on a recipe: 'liked', 'disliked', or '' to clear the rating. Disliked recipes are only rarely suggested again — the tonight picker weights them right down and meal planning should avoid them.",
+    request: z.object({
+      recipeId: z.number().int().positive(),
+      rating: z.enum(["liked", "disliked", ""]),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<OkResponse> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ id: schema.recipes.id })
+        .from(schema.recipes)
+        .where(eq(schema.recipes.id, args.recipeId));
+      if (rows.length === 0) throw new Error("setRecipeRating: recipe not found");
+      await db
+        .update(schema.recipes)
+        .set({ rating: args.rating })
+        .where(eq(schema.recipes.id, args.recipeId));
       ctx.invalidateQueries();
       return OK;
     },

@@ -38,7 +38,10 @@ type SortKey =
   | "recent"
   | "oldest"
   | "least-eaten"
-  | "most-eaten";
+  | "most-eaten"
+  | "liked-first";
+
+type Rating = "" | "liked" | "disliked";
 
 // The cookbook's pages. Home is the landing screen; the others are the
 // sections Josh asked for, in his order — Shops sits with the shopping
@@ -789,6 +792,11 @@ export function App() {
       await api.setLastAte({ recipeId: v.recipeId, title: null, date: v.date }),
     onSuccess: invalidate,
   });
+  const setRating = useMutation({
+    mutationFn: async (v: { recipeId: number; rating: Rating }) =>
+      await api.setRecipeRating({ recipeId: v.recipeId, rating: v.rating }),
+    onSuccess: invalidate,
+  });
   const addToWeek = useMutation({
     mutationFn: async (v: { recipeId: number; day: string }) =>
       await api.addToWeek({ recipeId: v.recipeId, day: v.day, date: null }),
@@ -978,6 +986,14 @@ export function App() {
       list.sort((a, b) => (a.lastAte ?? "").localeCompare(b.lastAte ?? ""));
     if (sort === "most-eaten")
       list.sort((a, b) => (b.lastAte ?? "").localeCompare(a.lastAte ?? ""));
+    if (sort === "liked-first") {
+      // Liked first, unrated next, disliked last; A–Z within each group.
+      const rank = (r: Recipe) =>
+        r.rating === "liked" ? 0 : r.rating === "disliked" ? 2 : 1;
+      list.sort(
+        (a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title),
+      );
+    }
     return list;
   }, [recipes, search, category, platform, completeness, sort]);
 
@@ -989,8 +1005,21 @@ export function App() {
         r.completeness === "full" && !weekTitles.has(r.title.toLowerCase()),
     );
     if (pool.length === 0) return;
-    const idx = Math.floor(Math.random() * pool.length);
-    setPick(pool[idx] ?? null);
+    // Weighted pick: liked recipes are favoured, and ones Josh didn't
+    // like carry a tenth of the weight, so they only rarely come up.
+    const weight = (r: Recipe) =>
+      r.rating === "liked" ? 3 : r.rating === "disliked" ? 0.1 : 1;
+    const totalWeight = pool.reduce((sum, r) => sum + weight(r), 0);
+    let roll = Math.random() * totalWeight;
+    let chosen: Recipe | null = pool[pool.length - 1] ?? null;
+    for (const r of pool) {
+      roll -= weight(r);
+      if (roll <= 0) {
+        chosen = r;
+        break;
+      }
+    }
+    setPick(chosen);
   };
 
   const submitExtra = () => {
@@ -2253,7 +2282,8 @@ export function App() {
                 </button>
                 <p className="text-sm text-[var(--dim)]">
                   A random full recipe, skipping anything already planned this
-                  week.
+                  week. Ones you liked are favoured; ones you didn't like
+                  rarely come up.
                 </p>
               </div>
               {pick && (
@@ -2361,6 +2391,7 @@ export function App() {
                     <option value="oldest">Oldest added</option>
                     <option value="least-eaten">Least recently eaten</option>
                     <option value="most-eaten">Most recently eaten</option>
+                    <option value="liked-first">Liked first</option>
                   </select>
                 </div>
               </div>
@@ -2398,6 +2429,16 @@ export function App() {
                           <span className="block text-sm text-[var(--dim)]">
                             Last ate: {fmtDate(r.lastAte)}
                           </span>
+                          {r.rating === "liked" && (
+                            <span className="block text-sm font-medium text-[var(--sage)]">
+                              You liked this
+                            </span>
+                          )}
+                          {r.rating === "disliked" && (
+                            <span className="block text-sm font-medium text-[var(--accent)]">
+                              You didn't like this — rarely suggested
+                            </span>
+                          )}
                         </span>
                       </button>
                       <div className="flex gap-2 px-3 pb-3">
@@ -2456,6 +2497,9 @@ export function App() {
           }
           onAddToWeek={(day) =>
             addToWeek.mutate({ recipeId: selected.id, day })
+          }
+          onRate={(rating) =>
+            setRating.mutate({ recipeId: selected.id, rating })
           }
         />
       )}
@@ -3105,6 +3149,7 @@ function RecipeDetail({
   onAteToday,
   onClearLastAte,
   onAddToWeek,
+  onRate,
 }: {
   recipe: Recipe;
   inWeek: boolean;
@@ -3114,6 +3159,7 @@ function RecipeDetail({
   onAteToday: () => void;
   onClearLastAte: () => void;
   onAddToWeek: (day: string) => void;
+  onRate: (rating: Rating) => void;
 }) {
   const [day, setDay] = useState("Monday");
 
@@ -3174,6 +3220,43 @@ function RecipeDetail({
           <p className="mt-1 text-sm">
             Last ate: <strong>{fmtDate(recipe.lastAte)}</strong>
           </p>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="text-sm text-[var(--dim)]">Did you like it?</span>
+            <button
+              type="button"
+              aria-pressed={recipe.rating === "liked"}
+              onClick={() =>
+                onRate(recipe.rating === "liked" ? "" : "liked")
+              }
+              className={
+                recipe.rating === "liked"
+                  ? "rounded-full bg-[var(--sage)] px-4 py-2 text-sm font-medium text-white"
+                  : "rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+              }
+            >
+              I liked this
+            </button>
+            <button
+              type="button"
+              aria-pressed={recipe.rating === "disliked"}
+              onClick={() =>
+                onRate(recipe.rating === "disliked" ? "" : "disliked")
+              }
+              className={
+                recipe.rating === "disliked"
+                  ? "rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white"
+                  : "rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+              }
+            >
+              I didn't like this
+            </button>
+          </div>
+          {recipe.rating === "disliked" && (
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              Noted — this one will only rarely be suggested again.
+            </p>
+          )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
