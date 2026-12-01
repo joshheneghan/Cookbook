@@ -83,6 +83,31 @@ SEED_WEEK,
 
 const dateRe = /^\d{4}-\d{2}-\d{2}$/;
 
+// A recipe's last-ate date records a meal that has actually been eaten,
+// so it can never be in the future: it is only ever set when Josh taps
+// "I ate this", which stamps today. A planned meal's date must never
+// pre-fill it — the plan can change on the day. Dates are plain
+// YYYY-MM-DD calendar dates in Europe/London.
+function todayLondon(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function isFutureDate(date: string): boolean {
+  return date > todayLondon();
+}
+
+// A last-ate value arriving from a source file or a caller: kept only
+// when it is today or in the past. A future value is a planned date,
+// not an eaten meal, and is dropped.
+function pastOrNull(date: string | null): string | null {
+  return date != null && !isFutureDate(date) ? date : null;
+}
+
 // The supermarket sections a shopping item can sit in, in walk order.
 // Must match SHOP_GROUPS in the client, which renders the sections and
 // offers them in the item edit form. "" on a stored item means the
@@ -1755,8 +1780,11 @@ export const Actions = {
                   // The source file is authoritative for the last-ate dates
                   // it carries (that is how corrections to a logged date
                   // arrive); a null in the file never clears a date logged
-                  // in the app.
-                  ...(r.last_ate != null ? { lastAte: r.last_ate } : {}),
+                  // in the app, and a future date in the file is a planned
+                  // date, not an eaten meal, so it is never applied.
+                  ...(pastOrNull(r.last_ate) != null
+                    ? { lastAte: pastOrNull(r.last_ate) }
+                    : {}),
                 })
                 .where(eq(schema.recipes.id, match.id)),
             );
@@ -1772,7 +1800,7 @@ export const Actions = {
                 sourceUrl: r.source_url,
                 platform: r.platform,
                 savedAt: r.saved_at,
-                lastAte: r.last_ate,
+                lastAte: pastOrNull(r.last_ate),
                 notes: r.notes,
               }),
             );
@@ -1814,6 +1842,7 @@ export const Actions = {
           const seed = seedByUrl.get(url);
           if (
             row.lastAte != null &&
+            !isFutureDate(row.lastAte) &&
             survivor &&
             existingById.get(survivor.id)?.lastAte == null &&
             (seed?.last_ate ?? null) == null
@@ -1878,7 +1907,7 @@ export const Actions = {
           sourceUrl: r.source_url,
           platform: r.platform,
           savedAt: r.saved_at,
-          lastAte: r.last_ate,
+          lastAte: pastOrNull(r.last_ate),
           notes: r.notes,
         }),
       );
@@ -2871,7 +2900,7 @@ export const Actions = {
   }),
 
   setLastAte: defineAction({
-    description: "Sets (or clears, with null) the last-ate date of a recipe, matched by recipe id or exact title.",
+    description: "Sets (or clears, with null) the last-ate date of a recipe, matched by recipe id or exact title. A future date is refused: last-ate is only ever set when Josh taps 'I ate this', stamping today — a planned meal's date must never be pre-filled, because the plan can change on the day.",
     request: z.object({
       recipeId: z.number().int().positive().nullable().default(null),
       title: z.string().trim().max(200).nullable().default(null),
@@ -2886,12 +2915,59 @@ export const Actions = {
         id = rows.find((r) => r.title.toLowerCase() === args.title!.toLowerCase())?.id ?? null;
       }
       if (id == null) throw new Error("setLastAte: recipe not found");
+      if (args.date != null && isFutureDate(args.date))
+        throw new Error(
+          "setLastAte: last-ate date can't be in the future — it is only set once a meal has actually been eaten",
+        );
       await db
         .update(schema.recipes)
         .set({ lastAte: args.date })
         .where(eq(schema.recipes.id, id));
       ctx.invalidateQueries();
       return OK;
+    },
+  }),
+
+  clearPrefilledLastAte: defineAction({
+    description: "One-off repair for the week-of-30-Nov-2026 plan, whose meals had their planned dates pre-filled as last-ate dates before anyone had eaten them: clears the stored last-ate date on those five planned meals (Meatball Subs 1 Dec, Creamy Express Pasta 2 Dec, Macro-Friendly Cheesesteak Burritos 3 Dec, Pork stroganoff 5 Dec, Chorizo & mozzarella gnocchi bake 6 Dec) where the stored date is still that planned date, and clears any other recipe whose last-ate date is in the future. Genuine past last-ate dates are untouched. Idempotent.",
+    request: z.object({}),
+    response: z.object({ cleared: z.number() }),
+    async handler(ctx, _args): Promise<{ cleared: number }> {
+      const db = ctx.db<typeof schema>();
+      // The five planned meals and the dates the 28 Nov meal-planning
+      // flow pre-filled for them. Matched on a title fragment plus the
+      // exact planned date, so a date Josh later logs himself by
+      // tapping "I ate this" on one of these recipes is never cleared.
+      const planned: Array<[string, string]> = [
+        ["meatball subs", "2026-12-01"],
+        ["creamy express pasta", "2026-12-02"],
+        ["cheesesteak burritos", "2026-12-03"],
+        ["stroganoff", "2026-12-05"],
+        ["gnocchi bake", "2026-12-06"],
+      ];
+      const today = todayLondon();
+      const rows = await db.select().from(schema.recipes);
+      const toClear = rows.filter(
+        (r) =>
+          r.lastAte != null &&
+          (r.lastAte > today ||
+            planned.some(
+              ([fragment, date]) =>
+                r.title.toLowerCase().includes(fragment) &&
+                r.lastAte === date,
+            )),
+      );
+      if (toClear.length === 0) return { cleared: 0 };
+      const statements: BatchItem<"sqlite">[] = toClear.map((r) =>
+        db
+          .update(schema.recipes)
+          .set({ lastAte: null })
+          .where(eq(schema.recipes.id, r.id)),
+      );
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      ctx.invalidateQueries();
+      return { cleared: toClear.length };
     },
   }),
 
@@ -3010,7 +3086,7 @@ export const Actions = {
   }),
 
   addRecipe: defineAction({
-    description: "Adds a new recipe (from a newly saved post or a meal Josh names). Dedupes on title + source URL: an existing match is returned unchanged.",
+    description: "Adds a new recipe (from a newly saved post or a meal Josh names). Dedupes on title + source URL: an existing match is returned unchanged. A future lastAte is dropped rather than stored — last-ate is only ever set when Josh taps 'I ate this' after actually eating the meal, never pre-filled from a plan.",
     request: z.object({
       title: z.string().trim().min(1).max(200),
       category: z.string().trim().min(1).max(60).default("Other"),
@@ -3044,7 +3120,7 @@ export const Actions = {
           sourceUrl: args.sourceUrl,
           platform: args.platform,
           savedAt: args.savedAt,
-          lastAte: args.lastAte,
+          lastAte: pastOrNull(args.lastAte),
           notes: args.notes,
         })
         .returning({ id: schema.recipes.id });

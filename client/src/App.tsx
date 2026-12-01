@@ -1464,7 +1464,7 @@ export function App() {
                                 }
                                 className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-sm font-medium text-[var(--accent)]"
                               >
-                                Ate it
+                                I ate this
                               </button>
                             )}
                             <button
@@ -2452,7 +2452,7 @@ export function App() {
                           }
                           className="rounded-full bg-[var(--accent-soft)] px-3 py-1.5 text-sm font-medium text-[var(--accent)]"
                         >
-                          We ate this today
+                          I ate this
                         </button>
                         <button
                           type="button"
@@ -3264,7 +3264,7 @@ function RecipeDetail({
               onClick={onAteToday}
               className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white"
             >
-              We ate this today
+              I ate this
             </button>
             {recipe.lastAte && (
               <button
