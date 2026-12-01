@@ -2464,6 +2464,27 @@ export function App() {
                           + This week
                         </button>
                       </div>
+                      <div className="flex items-center gap-2 px-3 pb-3">
+                        <label
+                          htmlFor={`card-last-ate-${r.id}`}
+                          className="text-xs text-[var(--dim)]"
+                        >
+                          Ate it earlier?
+                        </label>
+                        <input
+                          id={`card-last-ate-${r.id}`}
+                          type="date"
+                          max={todayIso()}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (v && v <= todayIso()) {
+                              setLastAte.mutate({ recipeId: r.id, date: v });
+                              e.target.value = "";
+                            }
+                          }}
+                          className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs"
+                        />
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -2491,6 +2512,9 @@ export function App() {
           onClose={() => setSelectedId(null)}
           onAteToday={() =>
             setLastAte.mutate({ recipeId: selected.id, date: todayIso() })
+          }
+          onSetLastAte={(date) =>
+            setLastAte.mutate({ recipeId: selected.id, date })
           }
           onClearLastAte={() =>
             setLastAte.mutate({ recipeId: selected.id, date: null })
@@ -3147,6 +3171,7 @@ function RecipeDetail({
   setCopied,
   onClose,
   onAteToday,
+  onSetLastAte,
   onClearLastAte,
   onAddToWeek,
   onRate,
@@ -3157,11 +3182,28 @@ function RecipeDetail({
   setCopied: (v: string) => void;
   onClose: () => void;
   onAteToday: () => void;
+  onSetLastAte: (date: string) => void;
   onClearLastAte: () => void;
   onAddToWeek: (day: string) => void;
   onRate: (rating: Rating) => void;
 }) {
   const [day, setDay] = useState("Monday");
+  const [pastDate, setPastDate] = useState("");
+  const [pastDateError, setPastDateError] = useState("");
+
+  const savePastDate = () => {
+    if (!pastDate) {
+      setPastDateError("Pick a date first.");
+      return;
+    }
+    if (pastDate > todayIso()) {
+      setPastDateError("That date is in the future — last ate can only be today or earlier.");
+      return;
+    }
+    setPastDateError("");
+    onSetLastAte(pastDate);
+    setPastDate("");
+  };
 
   const flash = async (key: string, text: string) => {
     if (await copyText(text)) {
@@ -3297,6 +3339,35 @@ function RecipeDetail({
             >
               {inWeek ? "Add again this week" : "+ This week"}
             </button>
+          </div>
+
+          <div className="mt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="last-ate-date" className="text-sm text-[var(--dim)]">
+                Missed a day? Set the date you ate it:
+              </label>
+              <input
+                id="last-ate-date"
+                type="date"
+                value={pastDate}
+                max={todayIso()}
+                onChange={(e) => {
+                  setPastDate(e.target.value);
+                  setPastDateError("");
+                }}
+                className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+              />
+              <button
+                type="button"
+                onClick={savePastDate}
+                className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-medium"
+              >
+                Save date
+              </button>
+            </div>
+            {pastDateError && (
+              <p className="mt-1 text-sm text-[var(--accent)]">{pastDateError}</p>
+            )}
           </div>
 
           {recipe.ingredients.length > 0 && (

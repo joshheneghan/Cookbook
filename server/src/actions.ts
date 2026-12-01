@@ -2900,7 +2900,7 @@ export const Actions = {
   }),
 
   setLastAte: defineAction({
-    description: "Sets (or clears, with null) the last-ate date of a recipe, matched by recipe id or exact title. A future date is refused: last-ate is only ever set when Josh taps 'I ate this', stamping today — a planned meal's date must never be pre-filled, because the plan can change on the day.",
+    description: "Sets (or clears, with null) the last-ate date of a recipe, matched by recipe id or exact title. A future date is refused: last-ate is only ever set by Josh himself — tapping 'I ate this' (stamps today) or picking a past date for a day he missed — never pre-filled from a plan, because the plan can change on the day.",
     request: z.object({
       recipeId: z.number().int().positive().nullable().default(null),
       title: z.string().trim().max(200).nullable().default(null),
