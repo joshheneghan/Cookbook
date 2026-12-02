@@ -3130,4 +3130,58 @@ export const Actions = {
       return { id: inserted.id, created: true };
     },
   }),
+
+  updateRecipe: defineAction({
+    description: "Updates one existing recipe in place, by recipe id, changing only the fields provided — ingredients, method, notes, and optionally title, category, source name, source URL, platform, or saved date. Leaves the recipe's last-ate date, rating and everything else untouched, and never touches the week plan, the shopping list, prices, or the cupboard. For completing or correcting individual recipes one at a time; do not use seedCookbook for that.",
+    request: z.object({
+      id: z.number().int().positive(),
+      ingredients: z.array(z.string().max(500)).max(100).optional(),
+      method: z.array(z.string().max(4000)).max(100).optional(),
+      notes: z.string().max(4000).optional(),
+      title: z.string().trim().min(1).max(200).optional(),
+      category: z.string().trim().min(1).max(60).optional(),
+      sourceName: z.string().trim().max(200).optional(),
+      sourceUrl: z.string().trim().max(1000).optional(),
+      platform: z.string().trim().max(40).optional(),
+      savedAt: z.string().trim().max(40).optional(),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ id: schema.recipes.id })
+        .from(schema.recipes)
+        .where(eq(schema.recipes.id, args.id));
+      if (rows.length === 0) throw new Error("updateRecipe: recipe not found");
+      const set: {
+        ingredients?: string;
+        method?: string;
+        notes?: string;
+        title?: string;
+        category?: string;
+        sourceName?: string;
+        sourceUrl?: string;
+        platform?: string;
+        savedAt?: string;
+      } = {};
+      if (args.ingredients !== undefined)
+        set.ingredients = JSON.stringify(args.ingredients);
+      if (args.method !== undefined) set.method = JSON.stringify(args.method);
+      if (args.notes !== undefined) set.notes = args.notes;
+      if (args.title !== undefined) set.title = args.title;
+      if (args.category !== undefined) set.category = args.category;
+      if (args.sourceName !== undefined) set.sourceName = args.sourceName;
+      if (args.sourceUrl !== undefined) set.sourceUrl = args.sourceUrl;
+      if (args.platform !== undefined) set.platform = args.platform;
+      if (args.savedAt !== undefined) set.savedAt = args.savedAt;
+      if (Object.keys(set).length > 0) {
+        await db
+          .update(schema.recipes)
+          .set(set)
+          .where(eq(schema.recipes.id, args.id));
+        ctx.invalidateQueries();
+      }
+      return { id: args.id };
+    },
+  }),
 } satisfies ActionsModule;
