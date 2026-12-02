@@ -14,7 +14,9 @@
 // and the quoted 'COOKIE DOUGH CHEESECAKE' comment in the Molten Biscuit
 // Dough Cheesecake notes. On 2 Dec 2026 the seed was regenerated verbatim
 // from recipes.json (201 recipes total): 13 incomplete TikTok recipes were
-// completed from their creators' own sources. seedCookbook imports it into an empty cookbook
+// completed from their creators' own sources. Later the same day five more
+// recipes were added for the Easy Eats Pinterest project (206 total).
+// seedCookbook imports it into an empty cookbook
 // and refreshes recipe content in place on later runs, always preserving
 // each existing recipe's last-ate date and never touching the week plan
 // or the shopping list.
@@ -4327,6 +4329,145 @@ export const SEED_RECIPES: SeedRecipe[] = [
   "saved_at": "2026-11-29",
   "last_ate": null,
   "notes": "Makes 14 sausage rolls. Christmas Advent — Door 1. The video lists Everything bagel seasoning in the ingredients and mixed sesame seeds in the method; both are included here. The amount of Brie is not given in the video."
+ }
+,
+ {
+  "title": "15-Minute Garlic Butter Chicken with Green Beans",
+  "category": "Chicken & mains",
+  "ingredients": [
+   "4 chicken breasts (about 600 g), sliced into strips",
+   "2 tbsp olive oil",
+   "25 g butter",
+   "4 garlic cloves, finely chopped",
+   "1 tsp dried mixed herbs",
+   "200 g green beans, trimmed",
+   "Juice of ½ lemon",
+   "Salt and black pepper"
+  ],
+  "method": [
+   "Heat the olive oil in a large frying pan over medium-high heat.",
+   "Season the chicken strips and fry for 4–5 minutes on each side until golden and cooked through, then remove from the pan.",
+   "Turn the heat down, add the butter and garlic and cook for 30 seconds until fragrant.",
+   "Add the green beans and 2 tablespoons of water, cover and cook for 3 minutes until just tender.",
+   "Return the chicken to the pan with the mixed herbs and lemon juice, toss everything together and serve."
+  ],
+  "source_name": "Easy Eats",
+  "source_url": "",
+  "platform": "Pinterest",
+  "saved_at": "2026-12-02",
+  "last_ate": null,
+  "notes": "New recipe created for the Easy Eats Pinterest project. Serves 4. Ready in 15 minutes."
+ },
+ {
+  "title": "Air Fryer Halloumi & Pepper Pittas",
+  "category": "Snacks & sides",
+  "ingredients": [
+   "225 g halloumi, cut into cubes",
+   "2 peppers (any colour), sliced",
+   "1 red onion, sliced",
+   "1 tbsp olive oil",
+   "1 tsp smoked paprika",
+   "1 tsp garlic granules",
+   "4 pitta breads",
+   "4 tbsp Greek yoghurt",
+   "1 tbsp lemon juice",
+   "A handful of salad leaves"
+  ],
+  "method": [
+   "Toss the halloumi, peppers and onion in the olive oil, smoked paprika and garlic granules.",
+   "Air-fry at 190°C for 10 minutes, shaking the basket halfway through, until the halloumi is golden and the peppers are soft.",
+   "Warm the pittas in the air fryer for the last 2 minutes.",
+   "Mix the Greek yoghurt with the lemon juice and a pinch of salt.",
+   "Split the pittas, fill with salad leaves and the halloumi mix, and spoon over the yoghurt sauce."
+  ],
+  "source_name": "Easy Eats",
+  "source_url": "",
+  "platform": "Pinterest",
+  "saved_at": "2026-12-02",
+  "last_ate": null,
+  "notes": "New recipe created for the Easy Eats Pinterest project. Serves 4. Ready in 15 minutes."
+ },
+ {
+  "title": "Biscoff & Banana Overnight Oats",
+  "category": "Other",
+  "ingredients": [
+   "80 g rolled oats",
+   "200 ml milk",
+   "100 g Greek yoghurt",
+   "2 tbsp Biscoff spread",
+   "1 banana, sliced",
+   "1 tbsp crushed Biscoff biscuits, to top",
+   "1 tsp honey (optional)"
+  ],
+  "method": [
+   "Stir the oats, milk, Greek yoghurt and Biscoff spread together in a jar or bowl until the spread is mixed through.",
+   "Stir in half the sliced banana.",
+   "Cover and leave in the fridge overnight.",
+   "In the morning, top with the rest of the banana, the crushed biscuits and a drizzle of honey if you like."
+  ],
+  "source_name": "Easy Eats",
+  "source_url": "",
+  "platform": "Pinterest",
+  "saved_at": "2026-12-02",
+  "last_ate": null,
+  "notes": "New recipe created for the Easy Eats Pinterest project. Serves 2. 5 minutes the night before, no cooking."
+ },
+ {
+  "title": "One-Pot Sun-Dried Tomato & Mozzarella Pasta",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "300 g penne",
+   "1 tbsp olive oil",
+   "1 brown onion, finely chopped",
+   "3 garlic cloves, finely chopped",
+   "1 tbsp tomato purée",
+   "100 g sun-dried tomatoes, chopped",
+   "700 ml vegetable stock",
+   "150 ml single cream",
+   "125 g mozzarella, torn",
+   "A handful of fresh basil",
+   "Salt and black pepper"
+  ],
+  "method": [
+   "Heat the olive oil in a large deep pan and fry the onion for 4 minutes until soft.",
+   "Add the garlic, tomato purée and sun-dried tomatoes and cook for 1 minute.",
+   "Add the penne and vegetable stock, bring to a simmer and cook for 12 minutes, stirring now and then, until the pasta is tender and most of the stock is absorbed.",
+   "Stir in the single cream and mozzarella until melted and creamy.",
+   "Season, scatter over the basil and serve."
+  ],
+  "source_name": "Easy Eats",
+  "source_url": "",
+  "platform": "Pinterest",
+  "saved_at": "2026-12-02",
+  "last_ate": null,
+  "notes": "New recipe created for the Easy Eats Pinterest project. Serves 4. One pot, 20 minutes."
+ },
+ {
+  "title": "Sticky Honey & Soy Salmon Rice Bowls",
+  "category": "Fish & seafood",
+  "ingredients": [
+   "4 salmon fillets (about 600 g)",
+   "300 g long-grain rice",
+   "3 tbsp soy sauce",
+   "2 tbsp honey",
+   "1 tbsp rice vinegar",
+   "1 tsp grated fresh ginger",
+   "2 spring onions, sliced",
+   "½ cucumber, diced",
+   "1 tsp sesame seeds"
+  ],
+  "method": [
+   "Cook the rice according to the packet instructions.",
+   "Mix the soy sauce, honey, rice vinegar and ginger.",
+   "Brush the salmon with half the sauce and grill or air-fry at 200°C for 8–10 minutes until just cooked, brushing with the remaining sauce halfway through.",
+   "Divide the rice between bowls, top with the salmon, cucumber and spring onions, and scatter over the sesame seeds."
+  ],
+  "source_name": "Easy Eats",
+  "source_url": "",
+  "platform": "Pinterest",
+  "saved_at": "2026-12-02",
+  "last_ate": null,
+  "notes": "New recipe created for the Easy Eats Pinterest project. Serves 4. Ready in 20 minutes."
  }
 ];
 
