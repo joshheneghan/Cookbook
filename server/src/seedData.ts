@@ -3765,14 +3765,36 @@ export const SEED_RECIPES: SeedRecipe[] = [
  {
   "title": "Yorkshire Pudding Dipped Burgers",
   "category": "Other",
-  "ingredients": [],
-  "method": [],
+  "ingredients": [
+    "400 g lean beef mince",
+    "1 small onion, finely chopped",
+    "2 garlic cloves, crushed",
+    "1 tsp dried mixed herbs",
+    "Salt and black pepper",
+    "100 g plain flour",
+    "2 medium eggs",
+    "150 ml semi-skimmed milk",
+    "2 tbsp sunflower oil",
+    "2 brioche burger buns",
+    "4 slices Cheddar cheese",
+    "2 tbsp beef gravy granules",
+    "500 g Maris Piper potatoes"
+  ],
+  "method": [
+    "Heat the oven to 220°C (200°C fan). Pour 1 tbsp of the sunflower oil into a roasting tray and put it in the oven to heat up.",
+    "Mix the beef mince with the onion, garlic, mixed herbs and a good pinch of salt and pepper, then shape into 2 burgers about 2 cm thick.",
+    "Whisk the flour, eggs and milk with a pinch of salt into a smooth batter and leave it to rest while the oven heats.",
+    "Peel the potatoes and cut them into chunks. Boil for 8 minutes, then drain and shake them in the pan to rough up the edges. Toss with the remaining oil and a pinch of salt.",
+    "Take the hot tray out of the oven. Dip each burger in the batter until fully coated and set them in the tray. Pour any leftover batter around them, then tuck the potatoes around the edges.",
+    "Bake for 20–25 minutes until the batter is puffed up and golden and the burgers are cooked through with no pink in the middle.",
+    "Warm the buns, put a burger in each with 2 slices of Cheddar, and serve with the roast potatoes and gravy made up to the packet instructions."
+  ],
   "source_name": "@nikittalouise1",
   "source_url": "https://www.tiktok.com/@nikittalouise1/video/7700646288278162710",
   "platform": "TikTok",
   "saved_at": "2026-11-27",
   "last_ate": null,
-  "notes": "30 days of Winter Warmers, episode 12. Creator states: 'There is no particular recipe for this just a bit of inspo' — see source link."
+  "notes": "Serves 2. No written recipe from the creator — she says it's 'just a bit of inspo' for a different take on a Sunday roast. This is Muse's workable version, made 4 Dec 2026: batter-dipped burgers baked in a hot tray, toad-in-the-hole style, with roast potatoes and gravy. 30 days of Winter Warmers, episode 12."
  },
  {
   "title": "Try These Dishes from Aldi",
