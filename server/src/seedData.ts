@@ -4490,6 +4490,38 @@ export const SEED_RECIPES: SeedRecipe[] = [
   "saved_at": "2026-12-02",
   "last_ate": null,
   "notes": "New recipe created for the Easy Eats Pinterest project. Serves 4. Ready in 20 minutes."
+ },
+ {
+  "title": "Sausage Brie & Bacon Pasta",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "180g pasta (penne or rigatoni)",
+   "4 pork sausages, skins removed (caramelised onion sausages work well)",
+   "75g pancetta",
+   "½ small red onion, finely diced",
+   "1 garlic clove, minced",
+   "1 tbsp tomato purée",
+   "½ tsp fresh rosemary, finely chopped (or ¼ tsp dried)",
+   "40g Brie, diced",
+   "75ml double cream",
+   "200ml chicken stock or reserved pasta water",
+   "20g grated Parmesan",
+   "Black pepper",
+   "Fresh parsley, to garnish",
+   "1 chicken stock cube"
+  ],
+  "method": [
+   "Bring a pan of water to the boil, add the chicken stock cube and cook the pasta according to the packet instructions, reserving around 300ml of pasta water before draining.",
+   "Add the pancetta to a pan and cook until it starts to crisp up slightly and release some fat (removing some to scatter on top at the end is optional). Add the sausage meat, breaking it up with a wooden spoon, and cook until browned and cooked through. Stir in the diced onion and cook for 3–4 minutes until softened, then add the garlic, rosemary and tomato purée, stir well and cook for 1–2 minutes.",
+   "Pour in the reserved pasta water and allow it to reduce slightly, then add the double cream and stir everything together. Reduce the heat to low, add the chopped Brie and stir gently until melted into a creamy sauce. Add the Parmesan and black pepper and stir until combined.",
+   "Add the cooked pasta and toss until coated, adding a splash more water if the sauce is too thick. Finish with fresh parsley and extra Parmesan."
+  ],
+  "source_name": "Kimberly Hambleton (@kimberlys_journey)",
+  "source_url": "https://www.tiktok.com/@kimberlys_journey/video/7715525927500795158",
+  "platform": "TikTok",
+  "saved_at": "2026-12-05",
+  "last_ate": null,
+  "notes": "Recipe 4 of 10 in Kimberly Hambleton's Christmas Cravings series on TikTok. Serves 3. The title says bacon but the recipe itself uses pancetta."
  }
 ];
 
