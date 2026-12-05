@@ -4522,6 +4522,46 @@ export const SEED_RECIPES: SeedRecipe[] = [
   "saved_at": "2026-12-05",
   "last_ate": null,
   "notes": "Recipe 4 of 10 in Kimberly Hambleton's Christmas Cravings series on TikTok. Serves 3. The title says bacon but the recipe itself uses pancetta."
+ },
+ {
+  "title": "Birria Tacos",
+  "category": "Beef & lamb",
+  "ingredients": [
+   "900 g beef chuck + 680 g bone-in beef shank",
+   "6 guajillo chillies, 5 ancho chillies and 5 árbol chillies",
+   "3 small bay leaves",
+   "1 tbsp black peppercorns",
+   "4 cloves",
+   "1 tbsp coriander seeds",
+   "1 cinnamon stick",
+   "12 garlic cloves",
+   "5 large tomatoes",
+   "1 white onion, halved",
+   "1 tsp apple cider vinegar",
+   "2 tsp ground cumin",
+   "1 tbsp dried oregano",
+   "Salt and ground black pepper, to taste",
+   "1.4 litres water, plus 475–700 ml as needed",
+   "Oil, for searing and greasing",
+   "Corn tortillas, to assemble",
+   "Oaxaca cheese, to assemble",
+   "Chopped white onion and fresh coriander, to assemble",
+   "Lime wedges, to serve"
+  ],
+  "method": [
+   "Remove the chilli stems and discard the seeds. Dry-roast the bay leaves, peppercorns, cloves, coriander seeds and cinnamon until fragrant, then set aside.",
+   "Add 1.4 litres of water to a pot with the chillies, toasted spices, garlic, tomatoes and halved onion. Boil for 15 minutes, until softened, then blend the solids with about 700 ml of the cooking water until smooth.",
+   "Season the beef generously with salt and pepper. Sear in a little oil over high heat until browned on both sides, working in batches.",
+   "Return all the beef to the pressure cooker and add the sauce. Rinse the blender with 475–700 ml water and add as needed. Stir in the vinegar, cumin, oregano and salt, keeping below the cooker's maximum fill line. Cook over high heat for about 10 minutes, then reduce the heat to low for 40 minutes, maintaining pressure. Turn off the heat and let the pressure release naturally before opening.",
+   "Remove the beef from the broth, discard the bones and shred. Mix in enough broth to keep it juicy (about 475 ml). Adjust the seasoning.",
+   "Dip each tortilla in the fat on top of the consommé and place in a lightly greased pan. Add cheese, about 3 tbsp beef, onion and coriander. Fold in half and cook on both sides until crisp and the cheese melts. Serve with consommé for dipping and lime wedges."
+  ],
+  "source_name": "Noor Baqtiar (@noorbaqtiar)",
+  "source_url": "https://www.tiktok.com/@noorbaqtiar/video/7709340274077584671",
+  "platform": "TikTok",
+  "saved_at": "2026-12-05",
+  "last_ate": null,
+  "notes": "Episode 1 (Mexico) in Noor Baqtiar's 'food from around the world' series on TikTok. Needs a pressure cooker — stovetop timings given: high heat about 10 minutes, then low 40 minutes, natural release. No servings stated. Converted to metric with UK names (cilantro = fresh coriander)."
  }
 ];
 

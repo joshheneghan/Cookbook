@@ -202,6 +202,11 @@
 - Added via `addrecipe` (id 207); category corrected to "Pasta & noodles" via `updaterecipe` (the add call used "Pasta", which isn't a book category). 14 ingredients, 4 method steps, last_ate null. The method's chicken stock cube (not in the caption's ingredient list) is included as an ingredient so the recipe cooks from the book.
 - `recipes.json` (authoritative) and `seedData.ts` SEED_RECIPES updated in step (207 entries). seedCookbook was not run. Week plan, week total £52.90, shopping list, shops and cupboard untouched.
 
+## Update — 5 Dec 2026 (Birria Tacos added)
+- Second TikTok recipe sent by Josh the same afternoon: Birria Tacos by Noor Baqtiar (@noorbaqtiar), episode 1 (Mexico) in her "food from around the world" series. Full written recipe in the caption. Needs a pressure cooker — stovetop timings given (high heat about 10 minutes, then low 40 minutes, natural release). No servings stated.
+- Added via `addrecipe` (id 208), category "Beef & lamb". 20 ingredients, 6 method steps, last_ate null. Converted from US measures to metric with UK names (2 lb beef chuck + 1.5 lb bone-in shank = 900 g + 680 g; cups to ml; cilantro = fresh coriander; chiles = chillies). No peanuts or passion fruit.
+- `recipes.json` (authoritative) and `seedData.ts` SEED_RECIPES updated in step (208 entries). seedCookbook was not run. Week plan, week total £52.90, shopping list, shops and cupboard untouched.
+
 ## Long-term data behavior
 - **Refresh policy**: No new schedule is created by this build; the existing Monday 9am saved-recipes check and Sunday 7:30pm meal-planning check-in drive the published actions (add_recipe, set_week_plan, set_last_ate, set_item_prices). ASDA prices are only ever written by set_item_prices / manual price edit from a real ASDA check — never invented; unpriced items display without a price and are excluded from totals.
 - **Growth**: recipes grow via add_recipe (deduped on title + source_url); shopping items are rebuilt from the week plan's ingredients (deduped by normalised name, preserving existing ticks and prices) plus manual extras.
