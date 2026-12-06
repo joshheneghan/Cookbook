@@ -25,7 +25,9 @@
 // Creamy Chili Oil Garlic Noodles. Two other saves from the same period
 // (Dumpling Lasagna, Caramelized Onion Pasta reels) were duplicates of
 // recipes already in the book and were filed into the Facebook Recipes
-// collection without a second entry.
+// collection without a second entry. Later on 6 Dec 2026 Lamb Pittas was
+// added from the meal plan (218 total), with ezme ingredients from the
+// linked BBC Good Food recipe.
 // seedCookbook imports it into an empty cookbook
 // and refreshes recipe content in place on later runs, always preserving
 // each existing recipe's last-ate date and never touching the week plan
@@ -4824,6 +4826,39 @@ export const SEED_RECIPES: SeedRecipe[] = [
   "platform": "Facebook",
   "saved_at": "2026-11-30T19:23:28.000+00:00",
   "notes": "Full recipe in the post caption. Converted from US measures.",
+  "last_ate": null
+ },
+ {
+  "title": "Lamb Pittas",
+  "category": "Beef & lamb",
+  "ingredients": [
+   "Lamb",
+   "Pittas",
+   "3 large tomatoes",
+   "1 medium Romano pepper",
+   "1 medium green chilli",
+   "1 small onion",
+   "2 garlic cloves, minced",
+   "25g parsley",
+   "2 tbsp red pepper paste",
+   "1 tbsp tomato purée",
+   "2 tbsp pomegranate molasses",
+   "1 tbsp pul biber",
+   "2 tsp sumac",
+   "1 tbsp dried mint",
+   "60ml extra virgin olive oil",
+   "1 tsp flaky sea salt",
+   "Lettuce",
+   "Tzatziki"
+  ],
+  "method": [
+   "Make the ezme following the linked BBC Good Food recipe, then fill the pittas with lamb, lettuce, ezme and tzatziki."
+  ],
+  "source_name": "Meal plan",
+  "source_url": "https://www.bbcgoodfood.com/recipes/ezme",
+  "platform": "Meal plan",
+  "saved_at": "2026-12-06",
+  "notes": "Added from Josh's meal plan on 6 Dec 2026. The ezme ingredients are from the linked BBC Good Food recipe; lamb quantity/type was not specified.",
   "last_ate": null
  }
 ];
