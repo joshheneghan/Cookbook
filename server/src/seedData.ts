@@ -16,6 +16,16 @@
 // from recipes.json (201 recipes total): 13 incomplete TikTok recipes were
 // completed from their creators' own sources. Later the same day five more
 // recipes were added for the Easy Eats Pinterest project (206 total).
+// On 5 Dec 2026 two more recipes were added (Sausage Brie & Bacon Pasta,
+// Birria Tacos — 208 total). On 6 Dec 2026 nine Facebook recipes saved
+// 30 Nov–4 Dec were added (217 total): Fresh Tomato & Garlic Pasta, Crispy
+// Chicken Katsu & Cheesy Tomato Rigatoni, Boursin Chicken Pasta, Cacio e
+// Pepe, Creamy Cheesy Rigatoni Pasta, One-Pan Creamy Tomato Parmesan
+// Pappardelle, Thai Red Curry Chicken Ramen, Spicy Garlic & Olive Oil Pasta,
+// Creamy Chili Oil Garlic Noodles. Two other saves from the same period
+// (Dumpling Lasagna, Caramelized Onion Pasta reels) were duplicates of
+// recipes already in the book and were filed into the Facebook Recipes
+// collection without a second entry.
 // seedCookbook imports it into an empty cookbook
 // and refreshes recipe content in place on later runs, always preserving
 // each existing recipe's last-ate date and never touching the week plan
@@ -4562,6 +4572,259 @@ export const SEED_RECIPES: SeedRecipe[] = [
   "saved_at": "2026-12-05",
   "last_ate": null,
   "notes": "Episode 1 (Mexico) in Noor Baqtiar's 'food from around the world' series on TikTok. Needs a pressure cooker — stovetop timings given: high heat about 10 minutes, then low 40 minutes, natural release. No servings stated. Converted to metric with UK names (cilantro = fresh coriander)."
+ },
+ {
+  "title": "Fresh Tomato & Garlic Pasta",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "Olive oil",
+   "Cherry tomatoes",
+   "½ onion, diced",
+   "6 garlic cloves, minced",
+   "Salt",
+   "Fresh basil",
+   "Pasta water",
+   "Pasta of your choice",
+   "Freshly grated Parmesan, to serve"
+  ],
+  "method": [
+   "Heat olive oil in a pan and add the cherry tomatoes. Once they start softening, add the diced onion and minced garlic.",
+   "Let everything cook down, then mash the tomatoes to create the sauce.",
+   "Season with salt, add fresh basil and 2 ladles of pasta water, then toss in the cooked pasta.",
+   "Finish with another drizzle of olive oil and freshly grated Parmesan."
+  ],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/1629744712168494/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-04T19:33:47.000+00:00",
+  "notes": "Method in the post caption; no quantities given.",
+  "last_ate": null
+ },
+ {
+  "title": "Crispy Chicken Katsu & Cheesy Tomato Rigatoni",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "1 chicken breast",
+   "60 g plain flour",
+   "Salt and pepper",
+   "1 egg, beaten",
+   "Panko breadcrumbs",
+   "Oil for frying",
+   "200 g rigatoni",
+   "480 ml passata",
+   "1 tbsp tomato purée (optional)",
+   "120 ml double cream",
+   "3–4 garlic cloves, minced",
+   "1 medium onion, finely chopped",
+   "1 tbsp butter",
+   "Olive oil",
+   "1 tsp salt (adjust to taste)",
+   "½ tsp black pepper",
+   "½–1 tsp garlic powder",
+   "1 tsp Italian seasoning or oregano",
+   "Gouda cheese, as much as you like (mozzarella works too)",
+   "Pasta water, as needed"
+  ],
+  "method": [
+   "Gently pound the chicken breast until flattened and evenly thick. Season with salt and pepper. Coat in seasoned flour, dip in beaten egg and coat generously with panko breadcrumbs. Deep-fry until golden, crispy and fully cooked. Set aside.",
+   "Boil the rigatoni in salted water until 70–80% cooked. Drain and reserve pasta water.",
+   "Heat butter and olive oil in a pan. Add garlic and sauté until fragrant. Add onion and cook until translucent. Add optional tomato purée and cook briefly. Add passata and cook until properly cooked and thickened.",
+   "Add cream and mix. Season with salt, pepper, garlic powder and Italian seasoning. Add grated Gouda and stir until melted.",
+   "Add rigatoni and cook for 1–2 minutes until cooked through. Add pasta water for a thinner consistency.",
+   "Serve with sliced chicken katsu. Garnish with extra Gouda and dried parsley."
+  ],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/1681462713469357/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-04T19:25:54.000+00:00",
+  "notes": "Full recipe in the post caption. Cooking tip: let the rigatoni finish cooking in the sauce so it absorbs the flavours while remaining firm.",
+  "last_ate": null
+ },
+ {
+  "title": "Boursin Chicken Pasta",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "2 chicken breasts, diced",
+   "160 g dried pasta",
+   "60 g Boursin cream cheese",
+   "1 brown onion",
+   "1 tbsp tomato purée",
+   "3 garlic cloves, minced",
+   "160 g cherry tomatoes",
+   "45 ml single cream",
+   "150 ml chicken stock",
+   "Seasoning: 1 tsp each black pepper, Italian seasoning, garlic granules, onion salt, paprika and red chilli flakes",
+   "Fresh parsley"
+  ],
+  "method": [
+   "Dice the chicken breast and season with the black pepper, Italian seasoning, garlic granules, onion salt and paprika (not the chilli flakes) and fry for 5–6 minutes until almost cooked. Set aside.",
+   "In the same pan, add the brown onion and fry until softened. Add the cherry tomatoes, fry for another 3–4 minutes, then add the tomato purée and garlic and cook for 2 minutes.",
+   "Add the Boursin cream cheese, chicken stock and single cream and bring to a simmer.",
+   "Put the pasta on to boil and cook as per the packet instructions.",
+   "Add the chicken to the pan 5 minutes before the pasta is ready. Stir through, add a sprinkle of red chilli flakes, then add the pasta once it is ready. Top with fresh parsley and serve."
+  ],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/29315945658086049/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-03T21:15:36.000+00:00",
+  "notes": "Serves 2. Full recipe in the post caption.",
+  "last_ate": null
+ },
+ {
+  "title": "Cacio e Pepe",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "250 g spaghettoni (or spaghettone)",
+   "125 g Pecorino Romano, finely grated",
+   "Black pepper, freshly cracked",
+   "Pasta water, as needed"
+  ],
+  "method": [
+   "Bring a pot of water to a boil (2026 method: less water than usual, no salt — the Pecorino provides all the seasoning). Add the pasta and cook 2 minutes less than the packet time.",
+   "Meanwhile, place a saucepan over a gentle heat and cover the cooking surface with freshly cracked black pepper. Toast for about 2 minutes, then switch off the heat.",
+   "In a small bowl, mix a little black pepper into the grated Pecorino Romano.",
+   "Use tongs to transfer the pasta into the saucepan. Scoop a mug of pasta water and add it to the saucepan with the pasta and pepper. Cook for 2 minutes, stirring continuously.",
+   "Put a little pasta water into the Pecorino and mix, adding gradually until it becomes a thick paste.",
+   "Place the saucepan over the pot of pasta water so the steam helps cook the pasta. Add the Pecorino cream and mix, adding a little more pasta water as needed. Toss until the sauce is smooth and creamy.",
+   "Plate the pasta and top with leftover cheese sauce and some black pepper."
+  ],
+  "source_name": "Vincenzo's Plate",
+  "source_url": "https://www.vincenzosplate.com/cacio-e-pepe-pasta/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-03T18:44:34.000+00:00",
+  "notes": "Serves 2. Full recipe fetched from vincenzosplate.com (2026 method: less water, no salt in the pasta pot).",
+  "last_ate": null
+ },
+ {
+  "title": "Creamy Cheesy Rigatoni Pasta",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "200 g rigatoni",
+   "2–3 tbsp oil",
+   "5–6 garlic cloves, minced",
+   "1 medium onion, chopped",
+   "240 ml double cream",
+   "200 g passata",
+   "Salt and black pepper, to taste",
+   "Garlic powder",
+   "Chilli flakes",
+   "Oregano",
+   "Cheddar cheese, as much as you like",
+   "Pasta water, as needed",
+   "Fresh basil, chopped",
+   "Parmesan, to serve"
+  ],
+  "method": [
+   "Heat oil in a pan and sauté the minced garlic and chopped onion until fragrant and softened.",
+   "Add the cream and passata. Mix until smooth and creamy.",
+   "Season with salt, black pepper, garlic powder, chilli flakes and oregano.",
+   "Add plenty of grated cheddar cheese and mix until melted.",
+   "Toss in the boiled rigatoni and add a splash of pasta water to adjust the consistency.",
+   "Finish with fresh basil and Parmesan cheese. Serve hot."
+  ],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/4552485621696833/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-03T18:44:24.000+00:00",
+  "notes": "Full recipe in the post caption.",
+  "last_ate": null
+ },
+ {
+  "title": "One-Pan Creamy Tomato Parmesan Pappardelle",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "340 g dried pappardelle",
+   "3 tbsp tomato purée",
+   "1 small onion, finely diced",
+   "3 garlic cloves, minced",
+   "1 tbsp olive oil",
+   "360 ml chicken stock (plus more as needed)",
+   "240 ml double cream",
+   "50 g freshly grated Parmesan",
+   "1 tsp Italian seasoning",
+   "½ tsp garlic powder",
+   "½ tsp paprika",
+   "Salt and black pepper, to taste",
+   "Fresh basil and extra Parmesan, to serve"
+  ],
+  "method": [
+   "Heat olive oil in a large, deep frying pan over a medium heat. Add the diced onion and cook for 2–3 minutes until softened.",
+   "Stir in the minced garlic and cook for another 30 seconds until fragrant.",
+   "Add the tomato purée and stir for 1–2 minutes until slightly darkened and fragrant.",
+   "Pour in the chicken stock and double cream. Add the Italian seasoning, garlic powder, paprika, salt and pepper. Stir until combined.",
+   "Add the uncooked pappardelle directly into the pan, gently pressing the noodles into the sauce as they soften.",
+   "Bring to a gentle simmer, cover and cook for about 8–12 minutes for dried pappardelle (3–5 minutes for fresh), stirring gently every few minutes. Add extra stock or water as needed until the pasta is tender.",
+   "Reduce the heat to low and stir in the freshly grated Parmesan until melted and the sauce is smooth and creamy.",
+   "Top with fresh basil, extra Parmesan and cracked black pepper. Serve warm."
+  ],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/1462594259174967/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-03T16:46:27.000+00:00",
+  "notes": "Full recipe in the post caption. Converted from US measures. Tips: keep a gentle simmer so the cream doesn't split; rest 2 minutes before serving so the sauce thickens.",
+  "last_ate": null
+ },
+ {
+  "title": "Thai Red Curry Chicken Ramen",
+  "category": "Pasta & noodles",
+  "ingredients": [],
+  "method": [],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/1720184053153190/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-03T12:59:48.000+00:00",
+  "notes": "Link-only: the full written recipe is on the creator's bio link; the reel gives no recipe text. Ready in 20 minutes.",
+  "last_ate": null
+ },
+ {
+  "title": "Spicy Garlic & Olive Oil Pasta",
+  "category": "Pasta & noodles",
+  "ingredients": [],
+  "method": [],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/1773388817074758/",
+  "platform": "Facebook",
+  "saved_at": "2026-12-03T12:59:28.000+00:00",
+  "notes": "Link-only: no recipe text in the reel.",
+  "last_ate": null
+ },
+ {
+  "title": "Creamy Chili Oil Garlic Noodles",
+  "category": "Pasta & noodles",
+  "ingredients": [
+   "225 g noodles of your choice",
+   "1 tbsp oil",
+   "5–6 garlic cloves, finely minced",
+   "3 tbsp spring onions, chopped",
+   "2 tbsp chilli oil (with chilli flakes)",
+   "1 tbsp soy sauce",
+   "1 tbsp dark soy sauce",
+   "1 tbsp oyster sauce",
+   "1 tsp brown sugar",
+   "½ tsp chicken stock powder",
+   "½ tsp chilli flakes (adjust to taste)",
+   "1 tsp rice vinegar",
+   "120 ml double cream",
+   "60 ml reserved noodle water",
+   "2 tbsp cream cheese",
+   "50 g mixed cheese",
+   "For garnish: spring onions, extra chilli oil, chilli flakes and cheese"
+  ],
+  "method": [
+   "Bring a pot of water to a boil and cook the noodles according to the packet instructions until al dente. Reserve 60 ml of noodle water before draining.",
+   "Heat oil in a large pan over a medium-low heat. Add the minced garlic and chopped spring onions. Sauté for about 1–2 minutes until fragrant, making sure the garlic doesn't burn.",
+   "Add the chilli oil, soy sauce, dark soy sauce, oyster sauce, brown sugar and chilli flakes. Mix well and let everything cook for about 30 seconds.",
+   "Stir in the rice vinegar and double cream. Lower the heat and mix until everything is combined.",
+   "Add the cream cheese and mixed cheese. Stir until melted and the sauce becomes smooth and creamy.",
+   "Add the cooked noodles and reserved noodle water. Toss everything together until the noodles are evenly coated. Cook for another 1–2 minutes until the sauce thickens slightly.",
+   "Finish with chopped spring onions, extra chilli oil, chilli flakes and a generous sprinkle of cheese."
+  ],
+  "source_name": "Unknown creator (Facebook reel)",
+  "source_url": "https://facebook.com/reel/2302072073975185/",
+  "platform": "Facebook",
+  "saved_at": "2026-11-30T19:23:28.000+00:00",
+  "notes": "Full recipe in the post caption. Converted from US measures.",
+  "last_ate": null
  }
 ];
 
